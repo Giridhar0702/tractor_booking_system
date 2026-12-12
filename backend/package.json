@@ -9,7 +9,8 @@
     "db:push": "prisma db push",
     "db:generate": "prisma generate",
     "test": "node test_api.js",
-    "postinstall": "prisma skills sync || exit 0"
+    "build": "prisma generate",
+    "postinstall": "prisma generate"
   },
   "keywords": [],
   "author": "",
@@ -19,9 +20,10 @@
     "@prisma/client": "^6.19.3",
     "cors": "^2.8.6",
     "dotenv": "^18.0.5",
-    "express": "^5.2.1"
-  },
-  "devDependencies": {
+    "express": "^5.2.1",
     "prisma": "^6.19.3"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }
