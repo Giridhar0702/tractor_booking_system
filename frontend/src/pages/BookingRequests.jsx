@@ -1,90 +1,78 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { useNavigate } from 'react-router-dom';
-import { db } from '../firebase';
-import { collection, query, where, getDocs, doc, updateDoc } from 'firebase/firestore';
-import { Check, X, Clock, Tractor, Calendar, DollarSign, User, MapPin } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
+import { Link } from 'react-router-dom';
+import { bookingsApi } from '../services/api';
+import {
+  Check, X, Clock, Tractor, Calendar, IndianRupee, User,
+  MapPin, CheckCircle, Phone, Mail, RefreshCw, AlertCircle, FileText
+} from 'lucide-react';
 
 const BookingRequests = () => {
   const { user } = useAuth();
-  const navigate = useNavigate();
+  const { t } = useLanguage();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
   const [error, setError] = useState('');
+  const [updatingId, setUpdatingId] = useState(null);
 
-  useEffect(() => {
-    if (user?.uid) {
-      fetchBookingRequests();
-    }
-  }, [user]);
-
-  const fetchBookingRequests = async () => {
+  const fetchBookingRequests = useCallback(async (forceRefresh = false) => {
+    if (!user?.uid) return;
     try {
       setLoading(true);
       setError('');
-
-      const bookingsRef = collection(db, 'bookings');
-      const q = query(bookingsRef, where('ownerId', '==', user.uid));
-      const snapshot = await getDocs(q);
-
-      const requestList = snapshot.docs.map(d => ({
-        id: d.id,
-        ...d.data()
-      }));
-
-      // Sort by newest
-      requestList.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      const requestList = await bookingsApi.list({ ownerId: user.uid }, { skipCache: forceRefresh });
       setRequests(requestList);
     } catch (err) {
       console.error('Failed to fetch booking requests:', err);
-      setError('Failed to load booking requests.');
+      setError(err.message || 'Failed to load booking requests.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.uid]);
 
-  const handleApprove = async (requestId) => {
+  useEffect(() => {
+    fetchBookingRequests();
+  }, [fetchBookingRequests]);
+
+  const handleStatusUpdate = async (requestId, nextStatus) => {
+    if (nextStatus === 'CANCELLED' && !window.confirm('Cancel this approved booking? The date will become open again.')) {
+      return;
+    }
     try {
-      await updateDoc(doc(db, 'bookings', requestId), {
-        status: 'approved',
-        updatedAt: new Date().toISOString()
-      });
-      setRequests(requests.map(r =>
-        r.id === requestId ? { ...r, status: 'approved' } : r
-      ));
+      setUpdatingId(requestId);
+      setError('');
+      const updated = await bookingsApi.updateStatus(requestId, nextStatus);
+      setRequests(prev => prev.map(r => (r.id === requestId ? updated : r)));
     } catch (err) {
-      console.error('Failed to approve:', err);
-      setError('Failed to approve booking.');
+      console.error(`Failed to set status ${nextStatus}:`, err);
+      setError(err.message || 'Failed to update booking status.');
+    } finally {
+      setUpdatingId(null);
     }
   };
 
-  const handleReject = async (requestId) => {
-    try {
-      await updateDoc(doc(db, 'bookings', requestId), {
-        status: 'rejected',
-        updatedAt: new Date().toISOString()
-      });
-      setRequests(requests.map(r =>
-        r.id === requestId ? { ...r, status: 'rejected' } : r
-      ));
-    } catch (err) {
-      console.error('Failed to reject:', err);
-      setError('Failed to reject booking.');
-    }
-  };
-
-  // Only OWNER role
-  if (user?.role !== 'OWNER') {
+  if (!user) {
     return (
-      <div className="container" style={{ padding: '3rem 1rem' }}>
-        <div className="auth-container">
-          <div className="card" style={{ textAlign: 'center', padding: '3rem' }}>
-            <Tractor size={48} color="#ef4444" style={{ margin: '0 auto 1rem' }} />
-            <h2 style={{ fontSize: '1.5rem', fontWeight: 700 }}>Access Denied</h2>
-            <p style={{ color: '#6b7280' }}>Only tractor owners can view booking requests.</p>
-          </div>
+      <div className="empty-box" style={{ maxWidth: '440px', margin: '2rem auto' }}>
+        <p style={{ color: 'var(--text-muted)', marginBottom: '1.25rem' }}>{t('auth.signInSub')}</p>
+        <Link to="/login?redirect=/booking-requests" className="btn btn-primary">{t('nav.signIn')}</Link>
+      </div>
+    );
+  }
+
+  if (user.role !== 'OWNER') {
+    return (
+      <div className="empty-box" style={{ maxWidth: '460px', margin: '2rem auto' }}>
+        <div className="empty-box-icon">
+          <Tractor size={24} />
         </div>
+        <h2 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '0.4rem' }}>{t('roles.farmer')}</h2>
+        <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.25rem' }}>
+          {t('bookings.subtitle')}
+        </p>
+        <Link to="/my-bookings" className="btn btn-primary">{t('nav.myBookings')}</Link>
       </div>
     );
   }
@@ -94,163 +82,215 @@ const BookingRequests = () => {
     return r.status === filter;
   });
 
-  const getStatusBadge = (status) => {
-    const config = {
-      pending: { bg: '#fef3c7', color: '#d97706', label: '⏳ Pending' },
-      approved: { bg: '#d1fae5', color: '#059669', label: '✓ Approved' },
-      rejected: { bg: '#fee2e2', color: '#dc2626', label: '✕ Rejected' },
-      cancelled: { bg: '#f3f4f6', color: '#6b7280', label: '✕ Cancelled' }
+  const renderStatusBadge = (status) => {
+    const map = {
+      pending: { cls: 'badge-pending', label: t('status.pendingReview'), Icon: Clock },
+      approved: { cls: 'badge-approved', label: t('status.approved'), Icon: Check },
+      completed: { cls: 'badge-completed', label: t('status.completed'), Icon: Check },
+      rejected: { cls: 'badge-rejected', label: t('status.rejected'), Icon: X },
+      cancelled: { cls: 'badge-cancelled', label: t('status.cancelled'), Icon: X }
     };
-    const s = config[status] || config.pending;
+    const item = map[status] || map.pending;
+    const StatusIcon = item.Icon;
     return (
-      <span style={{
-        fontSize: '0.75rem', fontWeight: 600,
-        background: s.bg, color: s.color,
-        padding: '0.25rem 0.65rem', borderRadius: '100px'
-      }}>
-        {s.label}
+      <span className={`badge ${item.cls}`}>
+        <StatusIcon size={12} /> {item.label}
       </span>
     );
   };
 
   return (
-    <div className="container" style={{ padding: '2rem 1rem' }}>
-      <div style={{ marginBottom: '2rem' }}>
-        <h1 style={{ fontSize: '1.75rem', fontWeight: 800 }}>Booking Requests</h1>
-        <p style={{ color: '#6b7280', marginTop: '0.25rem' }}>Manage booking requests from farmers</p>
+    <div>
+      <div className="page-header-bar">
+        <div>
+          <h1 className="page-title">{t('requests.title')}</h1>
+          <p className="page-subtitle">{t('requests.subtitle')}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => fetchBookingRequests(true)}
+          className="btn btn-secondary btn-sm"
+          disabled={loading}
+        >
+          <RefreshCw size={14} /> {t('common.refresh')}
+        </button>
       </div>
 
-      {/* Filter Tabs */}
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
-        {['all', 'pending', 'approved', 'rejected'].map(f => (
+      <div className="pill-tabs" style={{ marginBottom: '1.5rem' }}>
+        {['all', 'pending', 'approved', 'completed', 'rejected', 'cancelled'].map(f => (
           <button
             key={f}
+            type="button"
             onClick={() => setFilter(f)}
-            style={{
-              padding: '0.5rem 1rem', borderRadius: '100px', fontSize: '0.85rem',
-              fontWeight: 500, cursor: 'pointer',
-              border: filter === f ? '1px solid #22c55e' : '1px solid #e5e7eb',
-              background: filter === f ? '#f0fdf4' : '#fff',
-              color: filter === f ? '#16a34a' : '#6b7280'
-            }}
+            className={`pill-tab ${filter === f ? 'active' : ''}`}
           >
-            {f === 'all' ? `All (${requests.length})` : `${f.charAt(0).toUpperCase() + f.slice(1)} (${requests.filter(r => r.status === f).length})`}
+            {f === 'all'
+              ? `${t('bookings.all')} (${requests.length})`
+              : `${t(`status.${f}`)} (${requests.filter(r => r.status === f).length})`}
           </button>
         ))}
       </div>
 
-      {/* Error */}
       {error && (
-        <div style={{
-          background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)',
-          color: '#ef4444', padding: '0.75rem 1rem', borderRadius: '8px', marginBottom: '1.5rem'
-        }}>
-          {error}
+        <div className="alert-banner alert-error">
+          <div className="alert-banner-content">
+            <AlertCircle size={17} />
+            <span>{error}</span>
+          </div>
+          <button type="button" onClick={() => fetchBookingRequests(true)} className="btn btn-secondary btn-sm">
+            {t('common.retry')}
+          </button>
         </div>
       )}
 
-      {/* Loading */}
       {loading && (
-        <div style={{ textAlign: 'center', padding: '4rem 0' }}>
-          <Clock size={48} color="#22c55e" style={{ margin: '0 auto' }} />
-          <p style={{ color: '#6b7280', marginTop: '1rem' }}>Loading requests...</p>
+        <div className="empty-box">
+          <p style={{ color: 'var(--text-muted)' }}>{t('common.loading')}</p>
         </div>
       )}
 
-      {/* Empty */}
       {!loading && filteredRequests.length === 0 && (
-        <div style={{
-          textAlign: 'center', padding: '4rem 2rem',
-          background: '#fff', borderRadius: '16px', border: '1px solid #e5e7eb'
-        }}>
-          <Clock size={48} color="#d1d5db" style={{ margin: '0 auto 1rem' }} />
-          <h3 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '0.5rem' }}>
-            {filter === 'all' ? 'No booking requests yet' : `No ${filter} requests`}
+        <div className="empty-box">
+          <div className="empty-box-icon">
+            <Clock size={24} />
+          </div>
+          <h3 style={{ fontSize: '1.15rem', fontWeight: 700, marginBottom: '0.35rem' }}>
+            {filter === 'all' ? t('requests.noRequestsTitle') : t(`status.${filter}`)}
           </h3>
-          <p style={{ color: '#6b7280' }}>
-            Farmers will send booking requests when they want to rent your tractors.
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.25rem' }}>
+            {t('requests.noRequestsDesc')}
           </p>
+          {filter === 'all' && (
+            <Link to="/my-tractors" className="btn btn-secondary">
+              {t('nav.myTractors')}
+            </Link>
+          )}
         </div>
       )}
 
-      {/* Requests List */}
       {!loading && filteredRequests.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          {filteredRequests.map(request => (
-            <div key={request.id} style={{
-              background: '#fff', borderRadius: '12px', border: '1px solid #e5e7eb',
-              padding: '1.5rem', transition: 'all 0.15s',
-              borderLeft: request.status === 'pending' ? '4px solid #f59e0b' : '4px solid transparent'
-            }}>
-              {/* Header */}
-              <div style={{
-                display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start',
-                marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem'
-              }}>
-                <div>
-                  <h3 style={{ fontWeight: 700, fontSize: '1.1rem', marginBottom: '0.25rem' }}>
-                    {request.tractorName}
-                  </h3>
-                  <p style={{ color: '#6b7280', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                    <User size={14} /> Requested by: <strong>{request.farmerName}</strong>
+          {filteredRequests.map(request => {
+            const isBusy = updatingId === request.id;
+            return (
+              <div key={request.id} className="card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.85rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                  <div>
+                    <h3 style={{ fontWeight: 700, fontSize: '1.08rem', color: 'var(--text-color)', marginBottom: '0.3rem' }}>
+                      {request.tractorName}
+                    </h3>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                        <User size={14} color="var(--text-muted)" /> {t('common.farmer')}: <strong>{request.farmerName}</strong>
+                      </span>
+                      {request.farmerPhone && (
+                        <a href={`tel:${request.farmerPhone}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', color: 'var(--primary-color)', fontWeight: 600 }}>
+                          <Phone size={14} /> {request.farmerPhone}
+                        </a>
+                      )}
+                      {request.farmerEmail && (
+                        <a href={`mailto:${request.farmerEmail}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', color: 'var(--text-muted)' }}>
+                          <Mail size={14} /> {request.farmerEmail}
+                        </a>
+                      )}
+                      {request.farmerLocation && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', color: 'var(--text-muted)' }}>
+                          <MapPin size={14} /> {request.farmerLocation}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {renderStatusBadge(request.status)}
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    gap: '1.35rem',
+                    flexWrap: 'wrap',
+                    padding: '0.75rem 0',
+                    borderTop: '1px solid var(--border-color)'
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--text-secondary)', fontSize: '0.88rem', fontWeight: 500 }}>
+                    <Calendar size={14} color="var(--primary-color)" /> {request.bookingDate}
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--text-secondary)', fontSize: '0.88rem', fontWeight: 500 }}>
+                    <Clock size={14} color="var(--primary-color)" /> {request.duration} {t('common.hours')}
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', color: 'var(--primary-color)', fontSize: '0.9rem', fontWeight: 700 }}>
+                    <IndianRupee size={14} /> {Number(request.totalAmount).toLocaleString()}
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--text-muted)', fontSize: '0.88rem' }}>
+                    <MapPin size={14} color="var(--text-muted)" /> {request.location}
+                  </span>
+                </div>
+
+                {request.notes && (
+                  <p
+                    style={{
+                      color: 'var(--text-secondary)',
+                      fontSize: '0.86rem',
+                      marginTop: '0.5rem',
+                      background: 'var(--bg-color)',
+                      padding: '0.6rem 0.85rem',
+                      borderRadius: 'var(--radius-sm)',
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: '0.45rem'
+                    }}
+                  >
+                    <FileText size={15} color="var(--text-muted)" style={{ marginTop: '0.1rem', flexShrink: 0 }} />
+                    <span>
+                      <strong>{t('requests.farmerNote')}</strong> {request.notes}
+                    </span>
                   </p>
-                </div>
-                {getStatusBadge(request.status)}
+                )}
+
+                {request.status === 'pending' && (
+                  <div style={{ display: 'flex', gap: '0.65rem', marginTop: '0.85rem', paddingTop: '0.75rem', borderTop: '1px solid var(--border-color)', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => handleStatusUpdate(request.id, 'APPROVED')}
+                      disabled={isBusy}
+                      className="btn btn-primary btn-sm"
+                    >
+                      <Check size={15} /> {t('requests.approve')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStatusUpdate(request.id, 'REJECTED')}
+                      disabled={isBusy}
+                      className="btn btn-danger btn-sm"
+                    >
+                      <X size={15} /> {t('requests.reject')}
+                    </button>
+                  </div>
+                )}
+
+                {request.status === 'approved' && (
+                  <div style={{ display: 'flex', gap: '0.65rem', marginTop: '0.85rem', paddingTop: '0.75rem', borderTop: '1px solid var(--border-color)', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => handleStatusUpdate(request.id, 'COMPLETED')}
+                      disabled={isBusy}
+                      className="btn btn-primary btn-sm"
+                    >
+                      <CheckCircle size={15} /> {t('requests.markCompleted')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStatusUpdate(request.id, 'CANCELLED')}
+                      disabled={isBusy}
+                      className="btn btn-danger btn-sm"
+                    >
+                      {t('requests.cancelRental')}
+                    </button>
+                  </div>
+                )}
               </div>
-
-              {/* Details */}
-              <div style={{
-                display: 'flex', gap: '1.5rem', flexWrap: 'wrap',
-                padding: '0.75rem 0', borderTop: '1px solid #f0f0f0',
-                borderBottom: request.status === 'pending' ? '1px solid #f0f0f0' : 'none'
-              }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', color: '#6b7280', fontSize: '0.9rem' }}>
-                  <Calendar size={14} color="#3b82f6" /> {request.bookingDate}
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', color: '#6b7280', fontSize: '0.9rem' }}>
-                  <Clock size={14} color="#f59e0b" /> {request.duration} hours
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', color: '#6b7280', fontSize: '0.9rem' }}>
-                  <DollarSign size={14} color="#22c55e" /> ₹{request.totalAmount}
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', color: '#6b7280', fontSize: '0.9rem' }}>
-                  <MapPin size={14} color="#8b5cf6" /> {request.location}
-                </span>
-              </div>
-
-              {request.notes && (
-                <p style={{ color: '#6b7280', fontSize: '0.85rem', marginTop: '0.75rem', fontStyle: 'italic' }}>
-                  📝 Farmer's note: "{request.notes}"
-                </p>
-              )}
-
-              {/* Action Buttons - only for pending */}
-              {request.status === 'pending' && (
-                <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1rem' }}>
-                  <button
-                    onClick={() => handleApprove(request.id)}
-                    style={{
-                      background: '#f0fdf4', color: '#16a34a', border: '1px solid #bbf7d0',
-                      padding: '0.5rem 1.25rem', borderRadius: '8px', fontSize: '0.9rem',
-                      fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem'
-                    }}
-                  >
-                    <Check size={16} /> Approve
-                  </button>
-                  <button
-                    onClick={() => handleReject(request.id)}
-                    style={{
-                      background: '#fef2f2', color: '#ef4444', border: '1px solid #fecaca',
-                      padding: '0.5rem 1.25rem', borderRadius: '8px', fontSize: '0.9rem',
-                      fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem'
-                    }}
-                  >
-                    <X size={16} /> Reject
-                  </button>
-                </div>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

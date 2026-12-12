@@ -1,0 +1,54 @@
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id        String    @id @default(uuid())
+  email     String    @unique
+  password  String
+  name      String
+  role      String    // "FARMER" or "OWNER"
+  phone     String?
+  address   String?
+  city      String?
+  state     String?
+  zipCode   String?
+  tractors  Tractor[] 
+  bookings  Booking[] 
+  createdAt DateTime  @default(now())
+}
+
+model Tractor {
+  id           String    @id @default(uuid())
+  brand        String    // Maps to 'name' in frontend
+  hp           Int
+  pricePerHour Float
+  location     String
+  description  String?
+  category     String
+  available    Boolean   @default(true)
+  ownerId      String
+  owner        User      @relation(fields: [ownerId], references: [id])
+  bookings     Booking[]
+  createdAt    DateTime  @default(now())
+}
+
+model Booking {
+  id          String   @id @default(uuid())
+  date        String
+  duration    Int
+  status      String   // "PENDING", "ACCEPTED"
+  totalAmount Float
+  notes       String?
+  tractorId   String
+  renterId    String
+  tractor     Tractor  @relation(fields: [tractorId], references: [id])
+  renter      User     @relation(fields: [renterId], references: [id])
+  createdAt   DateTime @default(now())
+}

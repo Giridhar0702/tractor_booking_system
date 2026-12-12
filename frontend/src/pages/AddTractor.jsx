@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { db } from '../firebase';
-import { collection, addDoc } from 'firebase/firestore';
-import { Tractor, MapPin, Zap, DollarSign, CheckCircle } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
+import { tractorsApi } from '../services/api';
+import { Tractor, MapPin, Zap, IndianRupee, CheckCircle, AlertCircle, Plus } from 'lucide-react';
 
 const AddTractor = () => {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -18,7 +19,7 @@ const AddTractor = () => {
     pricePerHour: '',
     location: '',
     description: '',
-    category: 'General',
+    category: 'General'
   });
 
   const handleChange = (e) => {
@@ -34,194 +35,171 @@ const AddTractor = () => {
     e.preventDefault();
     setError('');
     setSuccess('');
-    setLoading(true);
 
-    // Validation
     if (!formData.name.trim()) {
-      setError('Tractor name is required');
-      setLoading(false);
+      setError('Tractor model/name is required.');
       return;
     }
 
-    if (!formData.hp || formData.hp <= 0) {
-      setError('Valid horsepower is required');
-      setLoading(false);
+    if (!formData.hp || Number(formData.hp) <= 0) {
+      setError('Valid horsepower (HP) is required.');
       return;
     }
 
-    if (!formData.pricePerHour || formData.pricePerHour <= 0) {
-      setError('Valid price per hour is required');
-      setLoading(false);
+    if (!formData.pricePerHour || Number(formData.pricePerHour) <= 0) {
+      setError('Valid hourly rental rate is required.');
       return;
     }
 
     if (!formData.location.trim()) {
-      setError('Location is required');
-      setLoading(false);
+      setError('Service location is required.');
       return;
     }
 
+    setLoading(true);
     try {
-      // Save tractor to Firestore
-      const tractorData = {
-        name: formData.name.trim(),
+      await tractorsApi.create({
+        brand: formData.name.trim(),
         hp: Number(formData.hp),
         pricePerHour: Number(formData.pricePerHour),
         location: formData.location.trim(),
         description: formData.description.trim(),
         category: formData.category,
-        ownerId: user.uid,
-        ownerName: user.name || 'Unknown',
-        ownerEmail: user.email || '',
-        available: true,
-        rating: 0,
-        reviews: 0,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      };
+        ownerId: user.uid
+      });
 
-      await addDoc(collection(db, 'tractors'), tractorData);
-
-      setSuccess('Tractor added successfully! Redirecting...');
+      setSuccess('Tractor listed successfully.');
       setFormData({
         name: '',
         hp: '',
         pricePerHour: '',
         location: '',
         description: '',
-        category: 'General',
+        category: 'General'
       });
 
       setTimeout(() => {
         navigate('/my-tractors');
-      }, 1500);
-
+      }, 900);
     } catch (err) {
       console.error('Failed to add tractor:', err);
-      setError('Failed to add tractor. Please try again.');
+      setError(err.message || 'Failed to add tractor. Make sure the backend server is running.');
     } finally {
       setLoading(false);
     }
   };
 
-  // Check if user is owner
-  if (user?.role !== 'OWNER') {
+  if (!user) {
     return (
-      <div className="container" style={{ padding: '3rem 1rem' }}>
-        <div className="auth-container">
-          <div className="card" style={{ textAlign: 'center', padding: '3rem' }}>
-            <Tractor size={48} color="#ef4444" style={{ margin: '0 auto 1rem' }} />
-            <h2 style={{ fontSize: '1.5rem', fontWeight: 700, marginBottom: '0.5rem' }}>Access Denied</h2>
-            <p style={{ color: '#6b7280' }}>Only tractor owners can add tractors to the platform.</p>
-            <button onClick={() => navigate('/dashboard')} className="btn btn-primary" style={{ marginTop: '1.5rem' }}>
-              Go to Dashboard
-            </button>
-          </div>
+      <div className="empty-box" style={{ maxWidth: '440px', margin: '2rem auto' }}>
+        <p style={{ color: 'var(--text-muted)', marginBottom: '1.25rem' }}>{t('auth.signInSub')}</p>
+        <Link to="/login?redirect=/add-tractor" className="btn btn-primary">{t('nav.signIn')}</Link>
+      </div>
+    );
+  }
+
+  if (user.role !== 'OWNER') {
+    return (
+      <div className="empty-box" style={{ maxWidth: '460px', margin: '2rem auto' }}>
+        <div className="empty-box-icon">
+          <Tractor size={24} />
         </div>
+        <h2 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '0.4rem' }}>{t('roles.owner')}</h2>
+        <button type="button" onClick={() => navigate('/dashboard')} className="btn btn-primary" style={{ marginTop: '0.75rem' }}>
+          {t('nav.dashboard')}
+        </button>
       </div>
     );
   }
 
   return (
-    <div className="container" style={{ padding: '2rem 1rem' }}>
-      <div className="auth-container" style={{ maxWidth: '640px' }}>
-        <div className="card" style={{ padding: '2.5rem' }}>
-          {/* Header */}
-          <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
-            <div style={{
-              width: 60, height: 60, borderRadius: '50%',
-              background: 'linear-gradient(135deg, #22c55e20, #16a34a10)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              margin: '0 auto 1rem'
-            }}>
-              <Tractor size={28} color="#22c55e" />
-            </div>
-            <h1 style={{ fontSize: '1.75rem', fontWeight: 800 }}>Add Your Tractor</h1>
-            <p style={{ color: '#6b7280', marginTop: '0.5rem' }}>List your tractor on AgriRent and start earning</p>
+    <div style={{ maxWidth: '680px', margin: '0 auto' }}>
+      <div className="page-header-bar">
+        <div>
+          <h1 className="page-title">{t('addTractor.title')}</h1>
+          <p className="page-subtitle">{t('addTractor.subtitle')}</p>
+        </div>
+        <Link to="/my-tractors" className="btn btn-secondary btn-sm">
+          {t('nav.myTractors')}
+        </Link>
+      </div>
+
+      {error && (
+        <div className="alert-banner alert-error">
+          <div className="alert-banner-content">
+            <AlertCircle size={17} />
+            <span>{error}</span>
+          </div>
+        </div>
+      )}
+
+      {success && (
+        <div className="alert-banner alert-success">
+          <div className="alert-banner-content">
+            <CheckCircle size={17} />
+            <span>{success}</span>
+          </div>
+        </div>
+      )}
+
+      <div className="card" style={{ padding: '1.75rem' }}>
+        <form onSubmit={handleSubmit}>
+          <div className="form-group">
+            <label htmlFor="name" className="form-label">
+              <Tractor size={15} color="var(--primary-color)" /> {t('addTractor.brandLabel')}
+            </label>
+            <input
+              type="text"
+              id="name"
+              name="name"
+              value={formData.name}
+              onChange={handleChange}
+              placeholder={t('addTractor.brandPlaceholder')}
+              className="input-field"
+              disabled={loading}
+            />
           </div>
 
-          {/* Alert Messages */}
-          {error && (
-            <div style={{
-              background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)',
-              color: '#ef4444', padding: '0.75rem 1rem', borderRadius: '8px', marginBottom: '1rem',
-              fontSize: '0.9rem', textAlign: 'center'
-            }}>
-              {error}
-            </div>
-          )}
-
-          {success && (
-            <div style={{
-              background: '#f0fdf4', border: '1px solid #bbf7d0',
-              color: '#16a34a', padding: '0.75rem 1rem', borderRadius: '8px', marginBottom: '1rem',
-              fontSize: '0.9rem', textAlign: 'center', display: 'flex', alignItems: 'center',
-              justifyContent: 'center', gap: '0.5rem'
-            }}>
-              <CheckCircle size={16} /> {success}
-            </div>
-          )}
-
-          {/* Form */}
-          <form onSubmit={handleSubmit}>
-            {/* Tractor Name */}
+          <div className="form-grid-2">
             <div className="form-group">
-              <label htmlFor="name" className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                <Tractor size={15} /> Tractor Name / Model
+              <label htmlFor="hp" className="form-label">
+                <Zap size={15} color="var(--primary-color)" /> {t('addTractor.hpLabel')}
               </label>
               <input
-                type="text"
-                id="name"
-                name="name"
-                value={formData.name}
+                type="number"
+                id="hp"
+                name="hp"
+                value={formData.hp}
                 onChange={handleChange}
-                placeholder="e.g., John Deere 5310 or Mahindra 575"
+                placeholder="50"
                 className="input-field"
                 disabled={loading}
+                min="1"
               />
             </div>
 
-            {/* HP and Price Row */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-              <div className="form-group">
-                <label htmlFor="hp" className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <Zap size={15} /> Horsepower (HP)
-                </label>
-                <input
-                  type="number"
-                  id="hp"
-                  name="hp"
-                  value={formData.hp}
-                  onChange={handleChange}
-                  placeholder="e.g., 50"
-                  className="input-field"
-                  disabled={loading}
-                  min="1"
-                />
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="pricePerHour" className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <DollarSign size={15} /> Price per Hour (₹)
-                </label>
-                <input
-                  type="number"
-                  id="pricePerHour"
-                  name="pricePerHour"
-                  value={formData.pricePerHour}
-                  onChange={handleChange}
-                  placeholder="e.g., 500"
-                  className="input-field"
-                  disabled={loading}
-                  min="1"
-                />
-              </div>
-            </div>
-
-            {/* Location */}
             <div className="form-group">
-              <label htmlFor="location" className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                <MapPin size={15} /> Location
+              <label htmlFor="pricePerHour" className="form-label">
+                <IndianRupee size={15} color="var(--primary-color)" /> {t('addTractor.rateLabel')}
+              </label>
+              <input
+                type="number"
+                id="pricePerHour"
+                name="pricePerHour"
+                value={formData.pricePerHour}
+                onChange={handleChange}
+                placeholder="550"
+                className="input-field"
+                disabled={loading}
+                min="1"
+              />
+            </div>
+          </div>
+
+          <div className="form-grid-2">
+            <div className="form-group">
+              <label htmlFor="location" className="form-label">
+                <MapPin size={15} color="var(--primary-color)" /> {t('addTractor.locationLabel')}
               </label>
               <input
                 type="text"
@@ -229,15 +207,14 @@ const AddTractor = () => {
                 name="location"
                 value={formData.location}
                 onChange={handleChange}
-                placeholder="e.g., Salem, Tamil Nadu"
+                placeholder={t('addTractor.locationPlaceholder')}
                 className="input-field"
                 disabled={loading}
               />
             </div>
 
-            {/* Category */}
             <div className="form-group">
-              <label htmlFor="category" className="form-label">Category</label>
+              <label htmlFor="category" className="form-label">{t('addTractor.categoryLabel')}</label>
               <select
                 id="category"
                 name="category"
@@ -246,64 +223,38 @@ const AddTractor = () => {
                 className="input-field"
                 disabled={loading}
               >
-                <option value="General">General Purpose</option>
-                <option value="Heavy">Heavy Duty</option>
-                <option value="Light">Light Duty</option>
-                <option value="Specialized">Specialized</option>
+                <option value="General">{t('categories.General')}</option>
+                <option value="Heavy">{t('categories.Heavy')}</option>
+                <option value="Light">{t('categories.Light')}</option>
+                <option value="Specialized">{t('categories.Specialized')}</option>
               </select>
             </div>
+          </div>
 
-            {/* Description */}
-            <div className="form-group">
-              <label htmlFor="description" className="form-label">Additional Details (Optional)</label>
-              <textarea
-                id="description"
-                name="description"
-                value={formData.description}
-                onChange={handleChange}
-                placeholder="Condition, features, availability hours, etc."
-                className="input-field"
-                disabled={loading}
-                rows="3"
-                style={{ resize: 'vertical' }}
-              />
-            </div>
-
-            {/* Submit Button */}
-            <button
-              type="submit"
-              className="btn btn-primary"
-              style={{ width: '100%', padding: '0.85rem', fontSize: '1rem', marginTop: '0.5rem' }}
+          <div className="form-group">
+            <label htmlFor="description" className="form-label">{t('addTractor.detailsLabel')}</label>
+            <textarea
+              id="description"
+              name="description"
+              value={formData.description}
+              onChange={handleChange}
+              placeholder={t('addTractor.detailsPlaceholder')}
+              className="input-field"
               disabled={loading}
-            >
-              {loading ? 'Adding Tractor...' : '🚜 Add Tractor to Platform'}
+              rows="3"
+              style={{ resize: 'vertical' }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.25rem', paddingTop: '1.15rem', borderTop: '1px solid var(--border-color)' }}>
+            <Link to="/my-tractors" className="btn btn-secondary">
+              {t('common.cancel')}
+            </Link>
+            <button type="submit" className="btn btn-primary" disabled={loading}>
+              <Plus size={16} /> {loading ? t('addTractor.publishing') : t('addTractor.publishBtn')}
             </button>
-
-            <p style={{ textAlign: 'center', color: '#9ca3af', fontSize: '0.85rem', marginTop: '1rem' }}>
-              💡 Be accurate with details and competitive with pricing to attract more bookings.
-            </p>
-          </form>
-        </div>
-
-        {/* Info Box */}
-        <div style={{
-          marginTop: '1.5rem', background: '#f0fdf4', border: '1px solid #bbf7d0',
-          borderRadius: '12px', padding: '1.5rem'
-        }}>
-          <h3 style={{ fontWeight: 600, marginBottom: '0.75rem', fontSize: '1rem' }}>What happens next?</h3>
-          <ul style={{ listStyle: 'none', padding: 0, display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            {[
-              'Your tractor will be listed on our platform',
-              'Farmers can view and book your tractor',
-              'You\'ll receive booking requests to approve',
-              'Earn money for every successful booking'
-            ].map((item, i) => (
-              <li key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#374151', fontSize: '0.9rem' }}>
-                <CheckCircle size={16} color="#22c55e" /> {item}
-              </li>
-            ))}
-          </ul>
-        </div>
+          </div>
+        </form>
       </div>
     </div>
   );

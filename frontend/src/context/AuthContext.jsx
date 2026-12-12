@@ -1,202 +1,141 @@
-import { createContext, useContext, useState, useEffect } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  updateProfile
-} from 'firebase/auth';
-import { doc, setDoc, getDoc } from 'firebase/firestore';
-import { auth, db, googleProvider, facebookProvider } from '../firebase';
+/* eslint-disable react-refresh/only-export-components */
+import { createContext, useContext, useState, useCallback } from 'react';
+import { authApi, usersApi } from '../services/api';
 
 const AuthContext = createContext(null);
 
+function loadStoredUser() {
+  try {
+    const storedUser = localStorage.getItem('user');
+    if (!storedUser) return null;
+    const parsed = JSON.parse(storedUser);
+    const uid = parsed.uid || parsed.id;
+    return { ...parsed, id: uid, uid };
+  } catch {
+    localStorage.removeItem('user');
+    return null;
+  }
+}
+
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState(loadStoredUser);
+  const loading = false;
 
-  // Listen to Firebase auth state changes
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      try {
-        if (firebaseUser) {
-          // Try to fetch additional user data (role, etc.) from Firestore (with 3s timeout)
-          let userData = {};
-          try {
-            const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 3000));
-            const userDoc = await Promise.race([getDoc(doc(db, 'users', firebaseUser.uid)), timeoutPromise]);
-            userData = userDoc.exists() ? userDoc.data() : {};
-          } catch (firestoreError) {
-            console.warn('Could not fetch user profile from Firestore:', firestoreError.message);
-          }
+  const persistUser = useCallback((userData) => {
+    const uid = userData.id || userData.uid;
+    const { summary: _summary, ...coreUser } = userData;
+    let nextSnapshot = { ...coreUser, id: uid, uid };
 
-          setUser({
-            uid: firebaseUser.uid,
-            email: firebaseUser.email,
-            name: firebaseUser.displayName || userData.name || 'User',
-            photoURL: firebaseUser.photoURL,
-            role: userData.role || null, // null means role not yet selected
-            phone: userData.phone || '',
-            ...userData
-          });
-        } else {
-          setUser(null);
-        }
-      } catch (error) {
-        console.error('Auth state change error:', error);
-        setUser(null);
-      } finally {
-        setLoading(false);
+    setUser((prev) => {
+      const merged = { ...(prev || {}), ...coreUser, id: uid, uid };
+      nextSnapshot = merged;
+      const serialized = JSON.stringify(merged);
+      if (prev && JSON.stringify(prev) === serialized) {
+        return prev;
       }
+      localStorage.setItem('user', serialized);
+      return merged;
     });
 
-    return () => unsubscribe();
+    return nextSnapshot;
   }, []);
 
   // Email/Password Login
   const loginWithEmail = async (email, password) => {
-    const result = await signInWithEmailAndPassword(auth, email, password);
-    return result.user;
+    try {
+      const userData = await authApi.login(email, password);
+      return persistUser(userData);
+    } catch (err) {
+      if (err.message === 'Invalid email or password') {
+        const authErr = new Error(err.message);
+        authErr.code = 'auth/invalid-credential';
+        throw authErr;
+      }
+      throw err;
+    }
   };
 
   // Email/Password Registration
-  const registerWithEmail = async (email, password, name, role = 'FARMER') => {
-    const result = await createUserWithEmailAndPassword(auth, email, password);
-
-    // Update display name in Firebase Auth
+  const registerWithEmail = async (email, password, name, role = 'FARMER', extraFields = {}) => {
     try {
-      await updateProfile(result.user, { displayName: name });
-    } catch (err) {
-      console.warn('Could not update display name:', err.message);
-    }
-
-    // Store additional user data in Firestore (non-critical)
-    try {
-      await setDoc(doc(db, 'users', result.user.uid), {
-        name,
+      const userData = await authApi.register({
         email,
+        password,
+        name,
         role,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
+        ...extraFields
       });
-    } catch (firestoreErr) {
-      console.warn('Could not save user profile to Firestore:', firestoreErr.message);
+      return persistUser(userData);
+    } catch (err) {
+      if (err.message === 'Email already in use') {
+        const authErr = new Error(err.message);
+        authErr.code = 'auth/email-already-in-use';
+        throw authErr;
+      }
+      throw err;
     }
-
-    // Update local user state immediately with the role
-    setUser({
-      uid: result.user.uid,
-      email: result.user.email,
-      name: name,
-      photoURL: result.user.photoURL,
-      role: role,
-      phone: ''
-    });
-
-    return result.user;
   };
 
-  // Google Sign-In — returns { user, isNewUser }
-  const loginWithGoogle = async () => {
-    const result = await signInWithPopup(auth, googleProvider);
-    const firebaseUser = result.user;
+  const currentUid = user?.uid;
 
-    // Check if user already exists in Firestore (with 3s timeout to avoid hanging)
-    let isNewUser = true;
-    try {
-      const userDocRef = doc(db, 'users', firebaseUser.uid);
-      const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 3000));
-      const userDoc = await Promise.race([getDoc(userDocRef), timeoutPromise]);
-      isNewUser = !userDoc.exists();
-    } catch (firestoreErr) {
-      console.warn('Could not check user profile in Firestore:', firestoreErr.message);
-    }
+  // Fetch latest profile + role summary from PostgreSQL without triggering effect loops
+  const refreshUser = useCallback(async (options = {}) => {
+    if (!currentUid) return null;
+    const freshData = await usersApi.getById(currentUid, options);
+    persistUser(freshData);
+    return freshData;
+  }, [currentUid, persistUser]);
 
-    return { user: firebaseUser, isNewUser };
-  };
-
-  // Facebook Sign-In — returns { user, isNewUser }
-  const loginWithFacebook = async () => {
-    const result = await signInWithPopup(auth, facebookProvider);
-    const firebaseUser = result.user;
-
-    // Check if user already exists in Firestore (with 3s timeout to avoid hanging)
-    let isNewUser = true;
-    try {
-      const userDocRef = doc(db, 'users', firebaseUser.uid);
-      const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 3000));
-      const userDoc = await Promise.race([getDoc(userDocRef), timeoutPromise]);
-      isNewUser = !userDoc.exists();
-    } catch (firestoreErr) {
-      console.warn('Could not check user profile in Firestore:', firestoreErr.message);
-    }
-
-    return { user: firebaseUser, isNewUser };
-  };
-
-  // Set user role (called after social sign-up role selection)
-  const setUserRole = async (role) => {
-    if (!auth.currentUser) return;
-
-    const firebaseUser = auth.currentUser;
-
-    // Update local user state IMMEDIATELY so UI unblocks
-    setUser(prev => ({
-      ...prev,
-      uid: firebaseUser.uid,
-      email: firebaseUser.email,
-      name: firebaseUser.displayName || prev?.name || 'User',
-      photoURL: firebaseUser.photoURL,
-      role: role
-    }));
-
-    // Save to Firestore in the background (fire-and-forget, non-blocking)
-    setDoc(doc(db, 'users', firebaseUser.uid), {
-      name: firebaseUser.displayName || '',
-      email: firebaseUser.email,
-      role,
-      photoURL: firebaseUser.photoURL || '',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    }).catch(err => {
-      console.warn('Could not save user role to Firestore:', err.message);
-    });
+  // Update user role
+  const setUserRole = async (selectedRole) => {
+    if (!user?.uid) return;
+    const updatedServer = await usersApi.updateProfile(user.uid, { role: selectedRole });
+    return persistUser(updatedServer);
   };
 
   // Logout
   const logout = async () => {
-    await signOut(auth);
+    setUser(null);
+    localStorage.removeItem('user');
+  };
+
+  // Update user profile directly in PostgreSQL
+  const updateUserProfile = async (updates) => {
+    if (!user?.uid) throw new Error('Not logged in');
+    const serverUpdated = await usersApi.updateProfile(user.uid, updates);
+    return persistUser(serverUpdated);
+  };
+
+  // Change password
+  const changePassword = async (currentPassword, newPassword) => {
+    if (!user?.uid) throw new Error('Not logged in');
+    return usersApi.changePassword(user.uid, currentPassword, newPassword);
+  };
+
+  // Delete user account
+  const deleteAccount = async () => {
+    if (!user?.uid) throw new Error('Not logged in');
+    await usersApi.deleteAccount(user.uid);
+    localStorage.removeItem('user');
     setUser(null);
   };
 
-  // Update user profile in Firestore
-  const updateUserProfile = async (updates) => {
-    if (!user?.uid) return;
-
-    const userDocRef = doc(db, 'users', user.uid);
-    await setDoc(userDocRef, {
-      ...updates,
-      updatedAt: new Date().toISOString()
-    }, { merge: true });
-
-    // Update local state
-    setUser(prev => ({ ...prev, ...updates }));
-  };
-
   return (
-    <AuthContext.Provider value={{
-      user,
-      loading,
-      loginWithEmail,
-      registerWithEmail,
-      loginWithGoogle,
-      loginWithFacebook,
-      setUserRole,
-      logout,
-      updateUserProfile
-    }}>
-      {!loading && children}
+    <AuthContext.Provider
+      value={{
+        user,
+        loading,
+        loginWithEmail,
+        registerWithEmail,
+        refreshUser,
+        setUserRole,
+        logout,
+        updateUserProfile,
+        changePassword,
+        deleteAccount
+      }}
+    >
+      {children}
     </AuthContext.Provider>
   );
 };

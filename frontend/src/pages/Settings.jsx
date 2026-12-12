@@ -1,45 +1,59 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ChevronRight, Edit2, User, Lock, FileText, Home, Save, X, Camera, Shield, Mail, Phone, MapPin } from 'lucide-react';
+import { useNavigate, Link } from 'react-router-dom';
+import {
+  Edit2, User, Lock, FileText, Save, Shield, Mail,
+  Phone, MapPin, CheckCircle, AlertCircle, LogOut, Globe
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 
 const Settings = () => {
-  const { user, updateUserProfile, logout } = useAuth();
+  const { user, updateUserProfile, changePassword, deleteAccount, logout } = useAuth();
+  const { lang, setLanguage, t } = useLanguage();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState('home');
+  const [activeTab, setActiveTab] = useState('personal');
   const [editingField, setEditingField] = useState(null);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState('');
+  const [saveError, setSaveError] = useState('');
 
-  // Profile state — initialized from Firebase user
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [passwordForm, setPasswordForm] = useState({
+    currentPassword: '',
+    newPassword: '',
+    confirmPassword: ''
+  });
+  const [passwordLoading, setPasswordLoading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
   const [profile, setProfile] = useState({
     name: '',
     phone: '',
     email: '',
     role: '',
-    photoURL: '',
     address: '',
-    language: 'English',
+    city: '',
+    state: '',
+    zipCode: ''
   });
 
   const [tempValue, setTempValue] = useState('');
 
-  // Load user data when component mounts or user changes
   useEffect(() => {
     if (user) {
       setProfile({
-        name: user.name || user.displayName || '',
+        name: user.name || '',
         phone: user.phone || '',
         email: user.email || '',
         role: user.role || 'FARMER',
-        photoURL: user.photoURL || '',
         address: user.address || '',
-        language: user.language || 'English',
+        city: user.city || '',
+        state: user.state || '',
+        zipCode: user.zipCode || ''
       });
     }
   }, [user]);
 
-  // Redirect if not logged in
   useEffect(() => {
     if (!user) {
       navigate('/login', { replace: true });
@@ -48,31 +62,78 @@ const Settings = () => {
 
   if (!user) return null;
 
+  const isOwner = profile.role === 'OWNER';
+
   const handleEditClick = (field) => {
-    setTempValue(profile[field]);
+    setTempValue(profile[field] || '');
     setEditingField(field);
     setSaveSuccess('');
+    setSaveError('');
   };
 
   const handleSave = async (field) => {
-    if (!tempValue.trim() && field !== 'address') return;
+    if (field === 'name' && !tempValue.trim()) {
+      setSaveError('Full Name cannot be empty.');
+      return;
+    }
     setSaving(true);
+    setSaveError('');
     try {
       const updates = { [field]: tempValue.trim() };
       await updateUserProfile(updates);
       setProfile(prev => ({ ...prev, ...updates }));
-      setSaveSuccess(`${field.charAt(0).toUpperCase() + field.slice(1)} updated successfully!`);
+      setSaveSuccess('Changes saved successfully.');
       setEditingField(null);
     } catch (err) {
-      console.error('Failed to save:', err);
+      setSaveError(err.message || 'Failed to save changes.');
     } finally {
       setSaving(false);
       setTimeout(() => setSaveSuccess(''), 3000);
     }
   };
 
-  const handleCancel = () => {
-    setEditingField(null);
+  const handlePasswordSubmit = async (e) => {
+    e.preventDefault();
+    setSaveError('');
+    setSaveSuccess('');
+
+    if (passwordForm.newPassword.length < 6) {
+      setSaveError('New password must be at least 6 characters long.');
+      return;
+    }
+    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
+      setSaveError('New passwords do not match.');
+      return;
+    }
+
+    setPasswordLoading(true);
+    try {
+      await changePassword(passwordForm.currentPassword, passwordForm.newPassword);
+      setSaveSuccess('Password updated successfully.');
+      setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setShowPasswordForm(false);
+    } catch (err) {
+      setSaveError(err.message || 'Failed to update password.');
+    } finally {
+      setPasswordLoading(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    const confirmed = window.confirm(
+      'Are you sure you want to permanently delete your account and all associated tractors and bookings? This cannot be undone.'
+    );
+    if (!confirmed) return;
+
+    setDeleting(true);
+    setSaveError('');
+    try {
+      await deleteAccount();
+      navigate('/');
+    } catch (err) {
+      setSaveError(err.message || 'Failed to delete account.');
+      setDeleting(false);
+    }
   };
 
   const handleLogout = async () => {
@@ -80,49 +141,37 @@ const Settings = () => {
     navigate('/');
   };
 
-  const getRoleBadge = () => {
-    if (profile.role === 'OWNER') {
-      return { text: 'Tractor Owner', color: '#3b82f6', bg: '#eff6ff' };
-    }
-    return { text: 'Farmer', color: '#22c55e', bg: '#f0fdf4' };
-  };
-
-  const roleBadge = getRoleBadge();
-  const memberSince = user.createdAt
-    ? new Date(user.createdAt).toLocaleDateString('en-IN', { year: 'numeric', month: 'long', day: 'numeric' })
-    : new Date().toLocaleDateString('en-IN', { year: 'numeric', month: 'long' });
-
-  const EditableField = ({ label, field, value, icon: Icon, type = 'text', readOnly = false }) => (
-    <div style={{
-      padding: '1.25rem 0',
-      borderBottom: '1px solid #f0f0f0',
-    }}>
+  const renderEditableField = ({ label, field, value, Icon, type = 'text', readOnly = false }) => (
+    <div style={{ padding: '1rem 0', borderBottom: '1px solid var(--border-color)' }} key={field}>
       {editingField === field ? (
         <div>
-          <p style={{ fontSize: '0.85rem', color: '#888', marginBottom: '0.5rem', fontWeight: 500 }}>{label}</p>
+          <label className="form-label">{label}</label>
           <input
             type={type}
             value={tempValue}
             onChange={(e) => setTempValue(e.target.value)}
             className="input-field"
             autoFocus
-            style={{ marginBottom: '0.75rem' }}
+            style={{ marginBottom: '0.75rem', maxWidth: '460px' }}
           />
-          <div style={{ display: 'flex', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', gap: '0.6rem' }}>
             <button
+              type="button"
               onClick={() => handleSave(field)}
-              className="btn btn-primary"
-              style={{ padding: '0.5rem 1.25rem', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+              className="btn btn-primary btn-sm"
               disabled={saving}
             >
-              <Save size={14} /> {saving ? 'Saving...' : 'Save'}
+              <Save size={14} /> {saving ? t('common.saving') : t('common.save')}
             </button>
             <button
-              onClick={handleCancel}
-              className="btn btn-secondary"
-              style={{ padding: '0.5rem 1.25rem', fontSize: '0.9rem' }}
+              type="button"
+              onClick={() => {
+                setEditingField(null);
+                setSaveError('');
+              }}
+              className="btn btn-secondary btn-sm"
             >
-              Cancel
+              {t('common.cancel')}
             </button>
           </div>
         </div>
@@ -133,350 +182,257 @@ const Settings = () => {
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            cursor: readOnly ? 'default' : 'pointer',
+            gap: '1rem',
+            cursor: readOnly ? 'default' : 'pointer'
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-            {Icon && <Icon size={18} color="#9ca3af" />}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
+            {Icon && <Icon size={17} color="var(--text-muted)" />}
             <div>
-              <p style={{ fontSize: '0.8rem', color: '#9ca3af', marginBottom: '0.2rem', textTransform: 'uppercase', fontWeight: 600, letterSpacing: '0.05em' }}>
+              <p style={{ fontSize: '0.74rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600, letterSpacing: '0.04em' }}>
                 {label}
               </p>
-              <p style={{ fontSize: '1rem', fontWeight: 500, color: value ? '#222' : '#ccc' }}>
-                {value || 'Not set'}
+              <p style={{ fontSize: '0.95rem', fontWeight: 500, color: value ? 'var(--text-color)' : 'var(--text-muted)', marginTop: '0.1rem' }}>
+                {value || t('common.notProvided')}
               </p>
             </div>
           </div>
-          {!readOnly && <Edit2 size={16} color="#ccc" />}
+          {!readOnly && (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.82rem', fontWeight: 600, color: 'var(--primary-color)' }}>
+              <Edit2 size={14} /> {t('common.edit')}
+            </span>
+          )}
         </div>
       )}
     </div>
   );
 
   return (
-    <div style={{ display: 'flex', minHeight: 'calc(100vh - 64px)', background: '#f8fafc' }}>
-      {/* Sidebar */}
-      <div style={{
-        width: '280px',
-        background: '#fff',
-        padding: '2rem 1.25rem',
-        borderRight: '1px solid #e5e7eb',
-        flexShrink: 0
-      }}>
-        {/* User Mini Profile */}
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: '0.75rem',
-          padding: '1rem', marginBottom: '1.5rem',
-          background: '#f8fafc', borderRadius: '12px'
-        }}>
-          {profile.photoURL ? (
-            <img src={profile.photoURL} alt={profile.name} style={{
-              width: 44, height: 44, borderRadius: '50%', objectFit: 'cover'
-            }} />
-          ) : (
-            <div style={{
-              width: 44, height: 44, borderRadius: '50%',
-              background: 'linear-gradient(135deg, #22c55e, #16a34a)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              color: '#fff', fontWeight: 700, fontSize: '1.1rem'
-            }}>
-              {profile.name?.[0] || 'U'}
-            </div>
-          )}
-          <div>
-            <p style={{ fontWeight: 600, fontSize: '0.95rem' }}>{profile.name}</p>
-            <span style={{
-              fontSize: '0.7rem', fontWeight: 600,
-              color: roleBadge.color, background: roleBadge.bg,
-              padding: '0.15rem 0.5rem', borderRadius: '100px'
-            }}>
-              {roleBadge.text}
-            </span>
-          </div>
+    <div style={{ maxWidth: '820px', margin: '0 auto' }}>
+      <div className="page-header-bar">
+        <div>
+          <h1 className="page-title">{t('settings.title')}</h1>
+          <p className="page-subtitle">{t('settings.subtitle')}</p>
         </div>
+        <Link to="/profile" className="btn btn-secondary btn-sm">
+          {t('settings.viewProfile')}
+        </Link>
+      </div>
 
-        {/* Nav Items */}
-        <p style={{ fontSize: '0.75rem', color: '#9ca3af', fontWeight: 600, marginBottom: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em', paddingLeft: '0.75rem' }}>
-          Settings
-        </p>
+      <div className="pill-tabs" style={{ marginBottom: '1.5rem' }}>
         {[
-          { id: 'home', label: 'Overview', icon: Home },
-          { id: 'personal', label: 'Personal Info', icon: User },
-          { id: 'security', label: 'Security', icon: Lock },
-          { id: 'privacy', label: 'Privacy & Data', icon: FileText },
-        ].map((item) => (
-          <div
-            key={item.id}
-            onClick={() => { setActiveTab(item.id); setEditingField(null); setSaveSuccess(''); }}
-            style={{
-              padding: '0.8rem 1rem',
-              marginBottom: '0.25rem',
-              cursor: 'pointer',
-              background: activeTab === item.id ? '#f0fdf4' : 'transparent',
-              borderRadius: '8px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.75rem',
-              fontSize: '0.95rem',
-              color: activeTab === item.id ? '#16a34a' : '#6b7280',
-              fontWeight: activeTab === item.id ? 600 : 400,
-              transition: 'all 0.15s',
-              borderLeft: activeTab === item.id ? '3px solid #22c55e' : '3px solid transparent',
+          { id: 'personal', label: t('settings.tabPersonal'), Icon: User },
+          { id: 'security', label: t('settings.tabSecurity'), Icon: Lock },
+          { id: 'privacy', label: t('settings.tabPrivacy'), Icon: FileText }
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => {
+              setActiveTab(tab.id);
+              setEditingField(null);
+              setSaveSuccess('');
+              setSaveError('');
             }}
+            className={`pill-tab ${activeTab === tab.id ? 'active' : ''}`}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}
           >
-            <item.icon size={18} />
-            {item.label}
-          </div>
+            <tab.Icon size={15} /> {tab.label}
+          </button>
         ))}
       </div>
 
-      {/* Main Content */}
-      <div style={{ flex: 1, padding: '2.5rem 3rem', maxWidth: '800px' }}>
-
-        {/* Success Message */}
-        {saveSuccess && (
-          <div style={{
-            background: '#f0fdf4', border: '1px solid #bbf7d0', color: '#16a34a',
-            padding: '0.75rem 1rem', borderRadius: '8px', marginBottom: '1.5rem',
-            fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.5rem'
-          }}>
-            ✓ {saveSuccess}
+      {saveSuccess && (
+        <div className="alert-banner alert-success">
+          <div className="alert-banner-content">
+            <CheckCircle size={17} />
+            <span>{saveSuccess}</span>
           </div>
-        )}
+        </div>
+      )}
 
-        {/* ═══ Home / Overview Tab ═══ */}
-        {activeTab === 'home' && (
-          <div>
-            <h1 style={{ fontSize: '1.75rem', fontWeight: 800, marginBottom: '2rem' }}>
-              Account Overview
-            </h1>
-
-            <div style={{ background: '#fff', borderRadius: '16px', overflow: 'hidden', border: '1px solid #e5e7eb' }}>
-              {/* Profile Header */}
-              <div style={{
-                background: 'linear-gradient(135deg, #166534, #15803d)',
-                padding: '2.5rem 2rem', color: '#fff',
-                display: 'flex', alignItems: 'center', gap: '1.5rem'
-              }}>
-                {profile.photoURL ? (
-                  <img src={profile.photoURL} alt={profile.name} style={{
-                    width: 90, height: 90, borderRadius: '50%', objectFit: 'cover',
-                    border: '3px solid rgba(255,255,255,0.3)'
-                  }} />
-                ) : (
-                  <div style={{
-                    width: 90, height: 90, borderRadius: '50%',
-                    background: 'rgba(255,255,255,0.15)',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    fontSize: '2.25rem', fontWeight: 700, border: '3px solid rgba(255,255,255,0.2)'
-                  }}>
-                    {profile.name?.[0] || 'U'}
-                  </div>
-                )}
-                <div>
-                  <h2 style={{ fontSize: '1.5rem', fontWeight: 700, marginBottom: '0.25rem' }}>{profile.name}</h2>
-                  <p style={{ opacity: 0.8, fontSize: '0.95rem' }}>{profile.email}</p>
-                  <span style={{
-                    display: 'inline-block', marginTop: '0.5rem',
-                    fontSize: '0.8rem', fontWeight: 600,
-                    background: 'rgba(255,255,255,0.2)',
-                    padding: '0.25rem 0.75rem', borderRadius: '100px'
-                  }}>
-                    {roleBadge.text}
-                  </span>
-                </div>
-              </div>
-
-              {/* Details Grid */}
-              <div style={{ padding: '2rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
-                <div>
-                  <p style={{ fontSize: '0.8rem', color: '#9ca3af', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.3rem' }}>Full Name</p>
-                  <p style={{ fontWeight: 500, fontSize: '1rem' }}>{profile.name}</p>
-                </div>
-                <div>
-                  <p style={{ fontSize: '0.8rem', color: '#9ca3af', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.3rem' }}>Email</p>
-                  <p style={{ fontWeight: 500, fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                    {profile.email} <span style={{ color: '#22c55e' }}>✓</span>
-                  </p>
-                </div>
-                <div>
-                  <p style={{ fontSize: '0.8rem', color: '#9ca3af', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.3rem' }}>Phone</p>
-                  <p style={{ fontWeight: 500, fontSize: '1rem' }}>{profile.phone || 'Not set'}</p>
-                </div>
-                <div>
-                  <p style={{ fontSize: '0.8rem', color: '#9ca3af', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.3rem' }}>Member Since</p>
-                  <p style={{ fontWeight: 500, fontSize: '1rem' }}>{memberSince}</p>
-                </div>
-                <div>
-                  <p style={{ fontSize: '0.8rem', color: '#9ca3af', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.3rem' }}>Role</p>
-                  <p style={{ fontWeight: 500, fontSize: '1rem' }}>{roleBadge.text}</p>
-                </div>
-                <div>
-                  <p style={{ fontSize: '0.8rem', color: '#9ca3af', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.3rem' }}>Address</p>
-                  <p style={{ fontWeight: 500, fontSize: '1rem' }}>{profile.address || 'Not set'}</p>
-                </div>
-              </div>
-
-              {/* Actions */}
-              <div style={{ padding: '0 2rem 2rem', display: 'flex', gap: '1rem' }}>
-                <button
-                  onClick={() => setActiveTab('personal')}
-                  className="btn btn-primary"
-                  style={{ padding: '0.7rem 1.5rem', fontSize: '0.9rem' }}
-                >
-                  Edit Profile
-                </button>
-                <button
-                  onClick={() => setActiveTab('security')}
-                  className="btn btn-secondary"
-                  style={{ padding: '0.7rem 1.5rem', fontSize: '0.9rem' }}
-                >
-                  Security
-                </button>
-              </div>
-            </div>
+      {saveError && (
+        <div className="alert-banner alert-error">
+          <div className="alert-banner-content">
+            <AlertCircle size={17} />
+            <span>{saveError}</span>
           </div>
-        )}
+        </div>
+      )}
 
-        {/* ═══ Personal Info Tab ═══ */}
-        {activeTab === 'personal' && (
-          <div>
-            <h1 style={{ fontSize: '1.75rem', fontWeight: 800, marginBottom: '0.5rem' }}>Personal Info</h1>
-            <p style={{ color: '#6b7280', marginBottom: '2rem' }}>Update your personal details here</p>
-
-            <div style={{ background: '#fff', padding: '1.5rem 2rem', borderRadius: '12px', border: '1px solid #e5e7eb' }}>
-              <EditableField label="Full Name" field="name" value={profile.name} icon={User} />
-              <EditableField label="Phone Number" field="phone" value={profile.phone} icon={Phone} type="tel" />
-              <EditableField label="Email Address" field="email" value={profile.email} icon={Mail} readOnly />
-              <EditableField label="Address" field="address" value={profile.address} icon={MapPin} />
-
-              {/* Role Display */}
-              <div style={{ padding: '1.25rem 0' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                  <Shield size={18} color="#9ca3af" />
-                  <div>
-                    <p style={{ fontSize: '0.8rem', color: '#9ca3af', marginBottom: '0.2rem', textTransform: 'uppercase', fontWeight: 600, letterSpacing: '0.05em' }}>
-                      Account Type
-                    </p>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <span style={{
-                        fontSize: '0.9rem', fontWeight: 600,
-                        color: roleBadge.color, background: roleBadge.bg,
-                        padding: '0.3rem 0.75rem', borderRadius: '8px'
-                      }}>
-                        {roleBadge.text}
-                      </span>
-                      <span style={{ fontSize: '0.8rem', color: '#9ca3af' }}>
-                        (cannot be changed)
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ═══ Security Tab ═══ */}
-        {activeTab === 'security' && (
-          <div>
-            <h1 style={{ fontSize: '1.75rem', fontWeight: 800, marginBottom: '0.5rem' }}>Security</h1>
-            <p style={{ color: '#6b7280', marginBottom: '2rem' }}>Manage your account security</p>
-
-            <div style={{ background: '#fff', padding: '2rem', borderRadius: '12px', border: '1px solid #e5e7eb' }}>
-              <div style={{ marginBottom: '2rem', paddingBottom: '2rem', borderBottom: '1px solid #f0f0f0' }}>
-                <h3 style={{ fontWeight: 600, marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <Lock size={18} /> Password
-                </h3>
-                <p style={{ color: '#6b7280', marginBottom: '1rem', fontSize: '0.9rem' }}>
-                  Your account uses Firebase authentication. Password management is handled by Firebase.
-                </p>
-                <button className="btn btn-primary" style={{ padding: '0.7rem 1.5rem', fontSize: '0.9rem' }}>
-                  Change Password
-                </button>
-              </div>
-
-              <div style={{ marginBottom: '2rem', paddingBottom: '2rem', borderBottom: '1px solid #f0f0f0' }}>
-                <h3 style={{ fontWeight: 600, marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <Shield size={18} /> Login Method
-                </h3>
-                <p style={{ color: '#6b7280', marginBottom: '0.75rem', fontSize: '0.9rem' }}>
-                  You're signed in with:
-                </p>
-                <div style={{
-                  display: 'inline-flex', alignItems: 'center', gap: '0.5rem',
-                  background: '#f8fafc', padding: '0.5rem 1rem', borderRadius: '8px',
-                  border: '1px solid #e5e7eb', fontSize: '0.9rem', fontWeight: 500
-                }}>
-                  {user.photoURL ? (
-                    <img src="https://www.svgrepo.com/show/475656/google-color.svg" alt="" style={{ width: 18, height: 18 }} />
-                  ) : (
-                    <Mail size={16} />
-                  )}
-                  {user.photoURL ? 'Google Account' : 'Email & Password'}
-                </div>
-              </div>
-
-              <div>
-                <h3 style={{ fontWeight: 600, marginBottom: '0.5rem', color: '#ef4444' }}>
-                  Danger Zone
-                </h3>
-                <p style={{ color: '#6b7280', marginBottom: '1rem', fontSize: '0.9rem' }}>
-                  Sign out from your account on this device.
-                </p>
-                <button
-                  onClick={handleLogout}
-                  className="btn"
-                  style={{
-                    padding: '0.7rem 1.5rem', fontSize: '0.9rem',
-                    background: '#fef2f2', color: '#ef4444', border: '1px solid #fecaca',
-                    borderRadius: '8px', fontWeight: 500, cursor: 'pointer'
-                  }}
-                >
-                  Sign Out
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ═══ Privacy Tab ═══ */}
-        {activeTab === 'privacy' && (
-          <div>
-            <h1 style={{ fontSize: '1.75rem', fontWeight: 800, marginBottom: '0.5rem' }}>Privacy & Data</h1>
-            <p style={{ color: '#6b7280', marginBottom: '2rem' }}>Control your data and notifications</p>
-
-            <div style={{ background: '#fff', padding: '2rem', borderRadius: '12px', border: '1px solid #e5e7eb' }}>
-              <div style={{ marginBottom: '2rem', paddingBottom: '2rem', borderBottom: '1px solid #f0f0f0' }}>
-                <h3 style={{ fontWeight: 600, marginBottom: '1rem' }}>Notifications</h3>
-                {['Booking updates', 'Payment alerts', 'Promotional emails', 'Security alerts'].map((item, i) => (
-                  <label key={i} style={{
-                    display: 'flex', alignItems: 'center', gap: '0.75rem',
-                    cursor: 'pointer', marginBottom: '0.75rem', fontSize: '0.95rem'
-                  }}>
-                    <input type="checkbox" defaultChecked={i < 2} style={{ width: 18, height: 18, accentColor: '#22c55e' }} />
-                    <span>{item}</span>
-                  </label>
-                ))}
-              </div>
-
-              <div>
-                <h3 style={{ fontWeight: 600, marginBottom: '0.5rem', color: '#ef4444' }}>Delete Account</h3>
-                <p style={{ color: '#6b7280', marginBottom: '1rem', fontSize: '0.9rem' }}>
-                  Permanently delete your account and all associated data. This cannot be undone.
-                </p>
-                <button className="btn" style={{
-                  padding: '0.7rem 1.5rem', fontSize: '0.9rem',
-                  background: '#fef2f2', color: '#ef4444', border: '1px solid #fecaca',
-                  borderRadius: '8px', fontWeight: 500, cursor: 'pointer'
-                }}>
-                  Delete My Account
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+      {/* Language Selector Card (Always accessible in Settings) */}
+      <div className="card" style={{ marginBottom: '1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+        <div>
+          <h2 style={{ fontSize: '1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+            <Globe size={17} color="var(--primary-color)" /> {t('settings.languageTitle')}
+          </h2>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem', marginTop: '0.15rem' }}>
+            {t('settings.languageDesc')}
+          </p>
+        </div>
+        <div className="pill-tabs">
+          <button
+            type="button"
+            onClick={() => setLanguage('en')}
+            className={`pill-tab ${lang === 'en' ? 'active' : ''}`}
+          >
+            English
+          </button>
+          <button
+            type="button"
+            onClick={() => setLanguage('ta')}
+            className={`pill-tab ${lang === 'ta' ? 'active' : ''}`}
+          >
+            தமிழ் (Tamil)
+          </button>
+        </div>
       </div>
+
+      {activeTab === 'personal' && (
+        <div className="card" style={{ padding: '1.5rem' }}>
+          <div style={{ marginBottom: '0.75rem' }}>
+            <h2 style={{ fontSize: '1.08rem', fontWeight: 700 }}>{t('profile.contactInfo')}</h2>
+          </div>
+
+          {renderEditableField({ label: t('auth.fullName').replace(' *', ''), field: 'name', value: profile.name, Icon: User })}
+          {renderEditableField({ label: t('auth.phone'), field: 'phone', value: profile.phone, Icon: Phone, type: 'tel' })}
+          {renderEditableField({ label: t('auth.emailLabel'), field: 'email', value: profile.email, Icon: Mail, readOnly: true })}
+          {renderEditableField({ label: t('profile.street'), field: 'address', value: profile.address, Icon: MapPin })}
+          {renderEditableField({ label: t('profile.cityDistrict'), field: 'city', value: profile.city, Icon: MapPin })}
+          {renderEditableField({ label: t('profile.state'), field: 'state', value: profile.state, Icon: MapPin })}
+          {renderEditableField({ label: t('profile.pinCode'), field: 'zipCode', value: profile.zipCode, Icon: MapPin })}
+
+          <div style={{ paddingTop: '1rem', display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
+            <Shield size={17} color="var(--text-muted)" />
+            <div>
+              <p style={{ fontSize: '0.74rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>
+                {t('auth.accountType')}
+              </p>
+              <span className="badge badge-primary" style={{ marginTop: '0.25rem' }}>
+                {isOwner ? t('roles.owner') : t('roles.farmer')}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'security' && (
+        <div className="card" style={{ padding: '1.5rem' }}>
+          <div style={{ paddingBottom: '1.5rem', marginBottom: '1.5rem', borderBottom: '1px solid var(--border-color)' }}>
+            <h2 style={{ fontSize: '1.08rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.45rem', marginBottom: '0.35rem' }}>
+              <Lock size={17} color="var(--primary-color)" /> {t('auth.passwordLabel')}
+            </h2>
+
+            {!showPasswordForm ? (
+              <button type="button" onClick={() => setShowPasswordForm(true)} className="btn btn-primary" style={{ marginTop: '0.5rem' }}>
+                Change Password
+              </button>
+            ) : (
+              <form onSubmit={handlePasswordSubmit} style={{ maxWidth: '400px', marginTop: '1rem' }}>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="cur-pw">Current Password</label>
+                  <input
+                    id="cur-pw"
+                    type="password"
+                    required
+                    className="input-field"
+                    value={passwordForm.currentPassword}
+                    onChange={(e) => setPasswordForm({ ...passwordForm, currentPassword: e.target.value })}
+                    disabled={passwordLoading}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="new-pw">New Password</label>
+                  <input
+                    id="new-pw"
+                    type="password"
+                    required
+                    minLength={6}
+                    placeholder="At least 6 characters"
+                    className="input-field"
+                    value={passwordForm.newPassword}
+                    onChange={(e) => setPasswordForm({ ...passwordForm, newPassword: e.target.value })}
+                    disabled={passwordLoading}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="conf-pw">Confirm New Password</label>
+                  <input
+                    id="conf-pw"
+                    type="password"
+                    required
+                    className="input-field"
+                    value={passwordForm.confirmPassword}
+                    onChange={(e) => setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })}
+                    disabled={passwordLoading}
+                  />
+                </div>
+                <div style={{ display: 'flex', gap: '0.65rem' }}>
+                  <button type="submit" className="btn btn-primary" disabled={passwordLoading}>
+                    {passwordLoading ? t('common.saving') : 'Update Password'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setShowPasswordForm(false);
+                      setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+                      setSaveError('');
+                    }}
+                    disabled={passwordLoading}
+                  >
+                    {t('common.cancel')}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
+          <div>
+            <h2 style={{ fontSize: '1.08rem', fontWeight: 700, marginBottom: '0.35rem' }}>{t('nav.signOut')}</h2>
+            <button type="button" onClick={handleLogout} className="btn btn-secondary" style={{ marginTop: '0.5rem' }}>
+              <LogOut size={15} /> {t('nav.signOut')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'privacy' && (
+        <div className="card" style={{ padding: '1.5rem' }}>
+          <div style={{ paddingBottom: '1.5rem', marginBottom: '1.5rem', borderBottom: '1px solid var(--border-color)' }}>
+            <h2 style={{ fontSize: '1.08rem', fontWeight: 700, marginBottom: '0.85rem' }}>Email Preferences</h2>
+            {['Booking status updates', 'Rental reminders', 'Account security alerts'].map((item, i) => (
+              <label
+                key={i}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.65rem',
+                  cursor: 'pointer',
+                  marginBottom: '0.65rem',
+                  fontSize: '0.9rem',
+                  color: 'var(--text-secondary)'
+                }}
+              >
+                <input type="checkbox" defaultChecked style={{ width: 16, height: 16, accentColor: 'var(--primary-color)' }} />
+                <span>{item}</span>
+              </label>
+            ))}
+          </div>
+
+          <div>
+            <h2 style={{ fontSize: '1.08rem', fontWeight: 700, color: 'var(--danger-text)', marginBottom: '0.35rem' }}>
+              Delete Account
+            </h2>
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', marginBottom: '1rem' }}>
+              Permanently remove your account along with all associated tractor listings and booking records.
+            </p>
+            <button type="button" onClick={handleDeleteAccount} disabled={deleting} className="btn btn-danger">
+              {deleting ? 'Deleting Account...' : 'Delete My Account'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

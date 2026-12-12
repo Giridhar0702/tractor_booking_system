@@ -1,219 +1,394 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { useNavigate, Link } from 'react-router-dom';
-import { db } from '../firebase';
-import { collection, query, where, getDocs, deleteDoc, doc, updateDoc } from 'firebase/firestore';
-import { Edit2, Trash2, Plus, Tractor, MapPin, Zap, DollarSign, ToggleLeft, ToggleRight } from 'lucide-react';
+import { tractorsApi } from '../services/api';
+import {
+  Edit2, Trash2, Plus, Tractor, MapPin, Zap, IndianRupee,
+  ToggleLeft, ToggleRight, X, Save, AlertCircle
+} from 'lucide-react';
 
 const MyTractors = () => {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const [tractors, setTractors] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    if (user?.uid) {
-      fetchTractors();
-    }
-  }, [user]);
+  const [editingTractor, setEditingTractor] = useState(null);
+  const [editForm, setEditForm] = useState({
+    brand: '',
+    hp: '',
+    pricePerHour: '',
+    location: '',
+    category: 'General',
+    description: ''
+  });
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState('');
 
-  const fetchTractors = async () => {
+  const fetchTractors = useCallback(async (forceRefresh = false) => {
+    if (!user?.uid) return;
     try {
       setLoading(true);
       setError('');
-
-      const tractorsRef = collection(db, 'tractors');
-      const q = query(tractorsRef, where('ownerId', '==', user.uid));
-      const snapshot = await getDocs(q);
-
-      const myTractors = snapshot.docs.map(d => ({
-        id: d.id,
-        ...d.data()
-      }));
-
-      // Sort by newest first
-      myTractors.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      const myTractors = await tractorsApi.list({ ownerId: user.uid }, { skipCache: forceRefresh });
       setTractors(myTractors);
     } catch (err) {
       console.error('Failed to fetch tractors:', err);
-      setError('Failed to load your tractors. Please try again.');
+      setError(err.message || 'Failed to load your tractors. Please try again.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.uid]);
+
+  useEffect(() => {
+    fetchTractors();
+  }, [fetchTractors]);
 
   const handleDelete = async (tractorId) => {
-    if (window.confirm('Are you sure you want to delete this tractor? This cannot be undone.')) {
+    if (window.confirm('Are you sure you want to delete this tractor? Associated bookings will also be removed.')) {
       try {
-        await deleteDoc(doc(db, 'tractors', tractorId));
-        setTractors(tractors.filter(t => t.id !== tractorId));
+        await tractorsApi.remove(tractorId);
+        setTractors(prev => prev.filter(tr => tr.id !== tractorId));
       } catch (err) {
         console.error('Failed to delete tractor:', err);
-        setError('Failed to delete tractor.');
+        setError(err.message || 'Failed to delete tractor.');
       }
     }
   };
 
   const toggleAvailability = async (tractorId, currentStatus) => {
     try {
-      await updateDoc(doc(db, 'tractors', tractorId), {
-        available: !currentStatus,
-        updatedAt: new Date().toISOString()
-      });
-      setTractors(tractors.map(t =>
-        t.id === tractorId ? { ...t, available: !currentStatus } : t
-      ));
+      const updated = await tractorsApi.update(tractorId, { available: !currentStatus });
+      setTractors(prev => prev.map(tr => (tr.id === tractorId ? updated : tr)));
     } catch (err) {
       console.error('Failed to update availability:', err);
-      setError('Failed to update tractor availability.');
+      setError(err.message || 'Failed to update tractor availability.');
     }
   };
 
-  // Check if user is owner
-  if (user?.role !== 'OWNER') {
+  const openEditModal = (tractor) => {
+    setEditingTractor(tractor);
+    setEditForm({
+      brand: tractor.name || tractor.brand || '',
+      hp: String(tractor.hp || ''),
+      pricePerHour: String(tractor.pricePerHour || ''),
+      location: tractor.location || '',
+      category: tractor.category || 'General',
+      description: tractor.description || ''
+    });
+    setEditError('');
+  };
+
+  const handleEditSubmit = async (e) => {
+    e.preventDefault();
+    if (!editingTractor) return;
+
+    if (!editForm.brand.trim()) {
+      setEditError('Tractor name is required.');
+      return;
+    }
+    if (!editForm.hp || Number(editForm.hp) <= 0) {
+      setEditError('Valid horsepower is required.');
+      return;
+    }
+    if (!editForm.pricePerHour || Number(editForm.pricePerHour) <= 0) {
+      setEditError('Valid hourly rate is required.');
+      return;
+    }
+    if (!editForm.location.trim()) {
+      setEditError('Location is required.');
+      return;
+    }
+
+    setEditSaving(true);
+    setEditError('');
+    try {
+      const updated = await tractorsApi.update(editingTractor.id, {
+        brand: editForm.brand.trim(),
+        hp: Number(editForm.hp),
+        pricePerHour: Number(editForm.pricePerHour),
+        location: editForm.location.trim(),
+        category: editForm.category,
+        description: editForm.description.trim()
+      });
+      setTractors(prev => prev.map(tr => (tr.id === updated.id ? updated : tr)));
+      setEditingTractor(null);
+    } catch (err) {
+      setEditError(err.message || 'Failed to save changes.');
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  if (!user) {
     return (
-      <div className="container" style={{ padding: '3rem 1rem' }}>
-        <div className="auth-container">
-          <div className="card" style={{ textAlign: 'center', padding: '3rem' }}>
-            <Tractor size={48} color="#ef4444" style={{ margin: '0 auto 1rem' }} />
-            <h2 style={{ fontSize: '1.5rem', fontWeight: 700, marginBottom: '0.5rem' }}>Access Denied</h2>
-            <p style={{ color: '#6b7280' }}>Only tractor owners can view this page.</p>
-            <button onClick={() => navigate('/dashboard')} className="btn btn-primary" style={{ marginTop: '1.5rem' }}>
-              Go to Dashboard
-            </button>
-          </div>
+      <div className="empty-box" style={{ maxWidth: '440px', margin: '2rem auto' }}>
+        <p style={{ color: 'var(--text-muted)', marginBottom: '1.25rem' }}>{t('auth.signInSub')}</p>
+        <Link to="/login?redirect=/my-tractors" className="btn btn-primary">{t('nav.signIn')}</Link>
+      </div>
+    );
+  }
+
+  if (user.role !== 'OWNER') {
+    return (
+      <div className="empty-box" style={{ maxWidth: '460px', margin: '2rem auto' }}>
+        <div className="empty-box-icon">
+          <Tractor size={24} />
         </div>
+        <h2 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '0.4rem' }}>{t('roles.owner')}</h2>
+        <button type="button" onClick={() => navigate('/dashboard')} className="btn btn-primary" style={{ marginTop: '0.75rem' }}>
+          {t('nav.dashboard')}
+        </button>
       </div>
     );
   }
 
   return (
-    <div className="container" style={{ padding: '2rem 1rem' }}>
-      {/* Header */}
-      <div style={{
-        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-        marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem'
-      }}>
+    <div>
+      <div className="page-header-bar">
         <div>
-          <h1 style={{ fontSize: '1.75rem', fontWeight: 800 }}>My Tractors</h1>
-          <p style={{ color: '#6b7280', marginTop: '0.25rem' }}>Manage your tractor listings on AgriRent</p>
+          <h1 className="page-title">{t('myTractors.title')}</h1>
+          <p className="page-subtitle">{t('myTractors.subtitle')}</p>
         </div>
-        <Link to="/add-tractor" className="btn btn-primary" style={{
-          display: 'flex', alignItems: 'center', gap: '0.5rem',
-          padding: '0.7rem 1.5rem', fontSize: '0.9rem'
-        }}>
-          <Plus size={18} /> Add New Tractor
+        <Link to="/add-tractor" className="btn btn-primary">
+          <Plus size={16} /> {t('myTractors.addNew')}
         </Link>
       </div>
 
-      {/* Error */}
       {error && (
-        <div style={{
-          background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)',
-          color: '#ef4444', padding: '0.75rem 1rem', borderRadius: '8px', marginBottom: '1.5rem',
-          fontSize: '0.9rem'
-        }}>
-          {error}
+        <div className="alert-banner alert-error">
+          <div className="alert-banner-content">
+            <AlertCircle size={17} />
+            <span>{error}</span>
+          </div>
+          <button type="button" onClick={() => fetchTractors(true)} className="btn btn-secondary btn-sm">
+            {t('common.retry')}
+          </button>
         </div>
       )}
 
-      {/* Loading */}
       {loading && (
-        <div style={{ textAlign: 'center', padding: '4rem 0' }}>
-          <Tractor size={48} color="#22c55e" style={{ margin: '0 auto' }} />
-          <p style={{ color: '#6b7280', marginTop: '1rem' }}>Loading your tractors...</p>
+        <div className="empty-box">
+          <p style={{ color: 'var(--text-muted)' }}>{t('common.loading')}</p>
         </div>
       )}
 
-      {/* Empty State */}
       {!loading && tractors.length === 0 && (
-        <div style={{
-          textAlign: 'center', padding: '4rem 2rem',
-          background: '#fff', borderRadius: '16px', border: '1px solid #e5e7eb'
-        }}>
-          <Tractor size={56} color="#d1d5db" style={{ margin: '0 auto 1rem' }} />
-          <h3 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '0.5rem' }}>No tractors yet</h3>
-          <p style={{ color: '#6b7280', marginBottom: '1.5rem' }}>Start earning by adding your first tractor to the platform</p>
-          <Link to="/add-tractor" className="btn btn-primary" style={{ padding: '0.7rem 1.5rem' }}>
-            🚜 Add Your First Tractor
+        <div className="empty-box">
+          <div className="empty-box-icon">
+            <Tractor size={24} />
+          </div>
+          <h3 style={{ fontSize: '1.15rem', fontWeight: 700, marginBottom: '0.35rem' }}>{t('myTractors.noTractorsTitle')}</h3>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.25rem' }}>
+            {t('myTractors.noTractorsDesc')}
+          </p>
+          <Link to="/add-tractor" className="btn btn-primary">
+            <Plus size={16} /> {t('myTractors.addFirst')}
           </Link>
         </div>
       )}
 
-      {/* Tractors List */}
       {!loading && tractors.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           {tractors.map(tractor => (
-            <div key={tractor.id} style={{
-              background: '#fff', borderRadius: '12px', border: '1px solid #e5e7eb',
-              padding: '1.5rem', display: 'flex', justifyContent: 'space-between',
-              alignItems: 'center', gap: '1.5rem', flexWrap: 'wrap',
-              transition: 'all 0.15s',
-              opacity: tractor.available ? 1 : 0.7
-            }}>
+            <div
+              key={tractor.id}
+              className="card card-interactive"
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '1.25rem',
+                flexWrap: 'wrap',
+                opacity: tractor.available ? 1 : 0.78
+              }}
+            >
               <div style={{ flex: 1, minWidth: '240px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.75rem' }}>
-                  <h3 style={{ fontSize: '1.1rem', fontWeight: 700 }}>{tractor.name}</h3>
-                  <span style={{
-                    fontSize: '0.7rem', fontWeight: 600,
-                    background: tractor.available ? '#f0fdf4' : '#fef2f2',
-                    color: tractor.available ? '#16a34a' : '#ef4444',
-                    padding: '0.2rem 0.6rem', borderRadius: '100px',
-                    border: `1px solid ${tractor.available ? '#bbf7d0' : '#fecaca'}`
-                  }}>
-                    {tractor.available ? 'Available' : 'Unavailable'}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.65rem', flexWrap: 'wrap' }}>
+                  <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-color)' }}>{tractor.name}</h3>
+                  <span className={`badge ${tractor.available ? 'badge-approved' : 'badge-neutral'}`}>
+                    {tractor.available ? t('status.available') : t('status.unavailable')}
                   </span>
-                  <span style={{
-                    fontSize: '0.7rem', fontWeight: 500,
-                    background: '#f8fafc', color: '#6b7280',
-                    padding: '0.2rem 0.6rem', borderRadius: '100px',
-                    border: '1px solid #e5e7eb'
-                  }}>
-                    {tractor.category}
+                  <span className="badge badge-neutral">{t(`categories.${tractor.category}`) || tractor.category}</span>
+                  {tractor.bookingCount > 0 && (
+                    <Link to="/booking-requests" className="badge badge-primary">
+                      {tractor.bookingCount} {t('myTractors.activeBookings')}
+                    </Link>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: '1.35rem', flexWrap: 'wrap' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--text-secondary)', fontSize: '0.88rem', fontWeight: 600 }}>
+                    <Zap size={14} color="var(--primary-color)" /> {tractor.hp} {t('common.hp')}
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem', color: 'var(--primary-color)', fontSize: '0.9rem', fontWeight: 700 }}>
+                    <IndianRupee size={14} /> {tractor.pricePerHour}{t('common.perHour')}
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--text-muted)', fontSize: '0.88rem' }}>
+                    <MapPin size={14} color="var(--text-muted)" /> {tractor.location}
                   </span>
                 </div>
-                <div style={{ display: 'flex', gap: '1.5rem', flexWrap: 'wrap' }}>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', color: '#6b7280', fontSize: '0.9rem' }}>
-                    <Zap size={14} color="#f59e0b" /> {tractor.hp} HP
-                  </span>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', color: '#6b7280', fontSize: '0.9rem' }}>
-                    <DollarSign size={14} color="#22c55e" /> ₹{tractor.pricePerHour}/hr
-                  </span>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', color: '#6b7280', fontSize: '0.9rem' }}>
-                    <MapPin size={14} color="#3b82f6" /> {tractor.location}
-                  </span>
-                </div>
+
+                {tractor.description && (
+                  <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem', marginTop: '0.55rem' }}>
+                    {tractor.description}
+                  </p>
+                )}
               </div>
 
-              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: '0.55rem', alignItems: 'center', flexWrap: 'wrap' }}>
                 <button
+                  type="button"
                   onClick={() => toggleAvailability(tractor.id, tractor.available)}
-                  title={tractor.available ? 'Mark Unavailable' : 'Mark Available'}
-                  style={{
-                    background: 'none', border: '1px solid #e5e7eb', borderRadius: '8px',
-                    padding: '0.5rem 0.75rem', cursor: 'pointer',
-                    display: 'flex', alignItems: 'center', gap: '0.4rem',
-                    fontSize: '0.8rem', color: tractor.available ? '#16a34a' : '#9ca3af'
-                  }}
+                  className="btn btn-secondary btn-sm"
                 >
-                  {tractor.available ? <ToggleRight size={18} /> : <ToggleLeft size={18} />}
-                  {tractor.available ? 'On' : 'Off'}
+                  {tractor.available ? (
+                    <>
+                      <ToggleRight size={17} color="var(--primary-color)" /> {t('status.available')}
+                    </>
+                  ) : (
+                    <>
+                      <ToggleLeft size={17} color="var(--text-muted)" /> {t('status.paused')}
+                    </>
+                  )}
                 </button>
+
                 <button
-                  onClick={() => handleDelete(tractor.id)}
-                  style={{
-                    background: 'none', border: '1px solid #fecaca', borderRadius: '8px',
-                    padding: '0.5rem 0.75rem', cursor: 'pointer',
-                    display: 'flex', alignItems: 'center', gap: '0.4rem',
-                    fontSize: '0.8rem', color: '#ef4444'
-                  }}
+                  type="button"
+                  onClick={() => openEditModal(tractor)}
+                  className="btn btn-outline-primary btn-sm"
                 >
-                  <Trash2 size={16} /> Delete
+                  <Edit2 size={14} /> {t('common.edit')}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleDelete(tractor.id)}
+                  className="btn btn-danger btn-sm"
+                >
+                  <Trash2 size={14} /> {t('common.delete')}
                 </button>
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {editingTractor && (
+        <div className="modal-overlay" onClick={() => !editSaving && setEditingTractor(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2 style={{ fontSize: '1.15rem', fontWeight: 700 }}>{t('myTractors.editTitle')}</h2>
+              <button
+                type="button"
+                onClick={() => setEditingTractor(null)}
+                disabled={editSaving}
+                className="icon-close-btn"
+                aria-label="Close modal"
+              >
+                <X size={17} />
+              </button>
+            </div>
+
+            {editError && (
+              <div className="alert-banner alert-error" style={{ padding: '0.65rem 0.9rem' }}>
+                <div className="alert-banner-content">
+                  <AlertCircle size={15} />
+                  <span>{editError}</span>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleEditSubmit}>
+              <div className="form-group">
+                <label className="form-label">{t('addTractor.brandLabel')}</label>
+                <input
+                  type="text"
+                  className="input-field"
+                  value={editForm.brand}
+                  onChange={(e) => setEditForm({ ...editForm, brand: e.target.value })}
+                  disabled={editSaving}
+                />
+              </div>
+
+              <div className="form-grid-2">
+                <div className="form-group">
+                  <label className="form-label">{t('addTractor.hpLabel')}</label>
+                  <input
+                    type="number"
+                    min="1"
+                    className="input-field"
+                    value={editForm.hp}
+                    onChange={(e) => setEditForm({ ...editForm, hp: e.target.value })}
+                    disabled={editSaving}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">{t('addTractor.rateLabel')}</label>
+                  <input
+                    type="number"
+                    min="1"
+                    className="input-field"
+                    value={editForm.pricePerHour}
+                    onChange={(e) => setEditForm({ ...editForm, pricePerHour: e.target.value })}
+                    disabled={editSaving}
+                  />
+                </div>
+              </div>
+
+              <div className="form-grid-2">
+                <div className="form-group">
+                  <label className="form-label">{t('addTractor.locationLabel')}</label>
+                  <input
+                    type="text"
+                    className="input-field"
+                    value={editForm.location}
+                    onChange={(e) => setEditForm({ ...editForm, location: e.target.value })}
+                    disabled={editSaving}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">{t('addTractor.categoryLabel')}</label>
+                  <select
+                    className="input-field"
+                    value={editForm.category}
+                    onChange={(e) => setEditForm({ ...editForm, category: e.target.value })}
+                    disabled={editSaving}
+                  >
+                    <option value="General">{t('categories.General')}</option>
+                    <option value="Heavy">{t('categories.Heavy')}</option>
+                    <option value="Light">{t('categories.Light')}</option>
+                    <option value="Specialized">{t('categories.Specialized')}</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">{t('addTractor.detailsLabel')}</label>
+                <textarea
+                  rows="3"
+                  className="input-field"
+                  style={{ resize: 'vertical' }}
+                  value={editForm.description}
+                  onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+                  disabled={editSaving}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.65rem', marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid var(--border-color)' }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setEditingTractor(null)} disabled={editSaving}>
+                  {t('common.cancel')}
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={editSaving}>
+                  <Save size={15} /> {editSaving ? t('common.saving') : t('common.saveChanges')}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

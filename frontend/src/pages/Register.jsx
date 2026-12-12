@@ -1,42 +1,55 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Tractor, Wheat } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
+import { Tractor, Wheat, AlertCircle } from 'lucide-react';
 
 const Register = () => {
   const [formData, setFormData] = useState({
     name: '',
     email: '',
+    phone: '',
+    city: '',
     password: '',
     confirmPassword: '',
     role: 'FARMER'
   });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [showRoleModal, setShowRoleModal] = useState(false);
-  const [pendingSocialUser, setPendingSocialUser] = useState(null);
 
-  const { user, registerWithEmail, loginWithGoogle, loginWithFacebook, setUserRole } = useAuth();
+  const { user, registerWithEmail } = useAuth();
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
 
-  // Pre-fill email if redirected from login
+  const params = new URLSearchParams(location.search);
+  const redirectTo = params.get('redirect') || '/dashboard';
+
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const prefillEmail = params.get('email');
-    if (prefillEmail) setFormData(prev => ({ ...prev, email: prefillEmail }));
+    const q = new URLSearchParams(location.search);
+    const prefillEmail = q.get('email');
+    const prefillRole = q.get('role');
+    setFormData(prev => ({
+      ...prev,
+      ...(prefillEmail ? { email: prefillEmail } : {}),
+      ...(prefillRole === 'OWNER' || prefillRole === 'FARMER' ? { role: prefillRole } : {})
+    }));
   }, [location.search]);
 
-  // Redirect to dashboard if already logged in with a role
   useEffect(() => {
-    if (user && user.role && !showRoleModal) {
-      navigate('/dashboard', { replace: true });
+    if (user && user.role) {
+      navigate(redirectTo, { replace: true });
     }
-  }, [user, navigate, showRoleModal]);
+  }, [user, navigate, redirectTo]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+
+    if (!formData.name.trim()) {
+      setError('Full name is required.');
+      return;
+    }
 
     if (formData.password !== formData.confirmPassword) {
       setError('Passwords do not match.');
@@ -51,389 +64,199 @@ const Register = () => {
     setLoading(true);
 
     try {
-      await registerWithEmail(formData.email, formData.password, formData.name, formData.role);
-      navigate('/dashboard');
+      await registerWithEmail(
+        formData.email,
+        formData.password,
+        formData.name,
+        formData.role,
+        {
+          phone: formData.phone.trim(),
+          city: formData.city.trim()
+        }
+      );
+      navigate(formData.role === 'OWNER' ? '/add-tractor' : redirectTo, { replace: true });
     } catch (err) {
-      switch (err.code) {
-        case 'auth/email-already-in-use':
-          setError(
-            <>
-              An account with this email already exists.{' '}
-              <Link
-                to={`/login?email=${encodeURIComponent(formData.email)}`}
-                style={{ color: 'var(--primary-color)', fontWeight: 600, textDecoration: 'underline' }}
-              >
-                Login instead?
-              </Link>
-            </>
-          );
-          break;
-        case 'auth/invalid-email':
-          setError('Please enter a valid email address.');
-          break;
-        case 'auth/weak-password':
-          setError('Password is too weak. Use at least 6 characters.');
-          break;
-        default:
-          setError('Registration failed. Please try again.');
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleSignup = async () => {
-    setError('');
-    setLoading(true);
-    try {
-      const { user: gUser, isNewUser } = await loginWithGoogle();
-
-      if (isNewUser) {
-        // New user — show role selection modal
-        setPendingSocialUser(gUser);
-        setShowRoleModal(true);
-      } else {
-        // Existing user — go straight to dashboard
-        navigate('/dashboard');
-      }
-    } catch (err) {
-      if (err.code !== 'auth/popup-closed-by-user') {
-        setError('Google sign-up failed. Please try again.');
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleFacebookSignup = async () => {
-    setError('');
-    setLoading(true);
-    try {
-      const { user: fbUser, isNewUser } = await loginWithFacebook();
-
-      if (isNewUser) {
-        // New user — show role selection modal
-        setPendingSocialUser(fbUser);
-        setShowRoleModal(true);
-      } else {
-        // Existing user — go straight to dashboard
-        navigate('/dashboard');
-      }
-    } catch (err) {
-      if (err.code !== 'auth/popup-closed-by-user') {
-        setError('Facebook sign-up failed. Please try again.');
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleRoleSelect = async (selectedRole) => {
-    setLoading(true);
-    try {
-      await setUserRole(selectedRole);
-      setShowRoleModal(false);
-      setPendingSocialUser(null);
-      navigate('/dashboard');
-    } catch (err) {
-      setError('Failed to set role. Please try again.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // ─── Role Selection Modal ─────────────────────────────────
-  if (showRoleModal) {
-    return (
-      <div className="auth-container" style={{ maxWidth: '560px' }}>
-        <div className="card" style={{ padding: '2.5rem', textAlign: 'center' }}>
-          <div style={{
-            width: 64, height: 64, borderRadius: '50%',
-            background: 'linear-gradient(135deg, #22c55e, #16a34a)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            margin: '0 auto 1.5rem', color: '#fff', fontSize: '1.5rem'
-          }}>
-            ✓
-          </div>
-
-          <h2 style={{ fontSize: '1.75rem', fontWeight: 'bold', marginBottom: '0.5rem' }}>
-            Welcome, {pendingSocialUser?.displayName || 'there'}!
-          </h2>
-          <p style={{ color: 'var(--text-muted)', marginBottom: '2rem', fontSize: '1rem' }}>
-            One more step — tell us how you'd like to use AgriRent
-          </p>
-
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            gap: '1rem',
-            marginBottom: '1.5rem'
-          }}>
-            {/* Farmer Card */}
-            <button
-              onClick={() => handleRoleSelect('FARMER')}
-              disabled={loading}
-              style={{
-                padding: '2rem 1.5rem',
-                borderRadius: '16px',
-                border: '2px solid #e5e7eb',
-                background: '#fff',
-                cursor: loading ? 'not-allowed' : 'pointer',
-                transition: 'all 0.2s ease',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: '1rem',
-                opacity: loading ? 0.7 : 1
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = '#22c55e';
-                e.currentTarget.style.background = 'rgba(34, 197, 94, 0.05)';
-                e.currentTarget.style.transform = 'translateY(-2px)';
-                e.currentTarget.style.boxShadow = '0 8px 24px rgba(34, 197, 94, 0.15)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = '#e5e7eb';
-                e.currentTarget.style.background = '#fff';
-                e.currentTarget.style.transform = 'translateY(0)';
-                e.currentTarget.style.boxShadow = 'none';
-              }}
+      if (err.code === 'auth/email-already-in-use') {
+        setError(
+          <span>
+            An account with this email already exists.{' '}
+            <Link
+              to={`/login?email=${encodeURIComponent(formData.email)}`}
+              style={{ color: 'var(--danger-text)', fontWeight: 700, textDecoration: 'underline' }}
             >
-              <div style={{
-                width: 56, height: 56, borderRadius: '16px',
-                background: 'linear-gradient(135deg, #f0fdf4, #dcfce7)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                color: '#22c55e'
-              }}>
-                <Wheat size={28} />
-              </div>
-              <div>
-                <h3 style={{ fontSize: '1.15rem', fontWeight: 700, marginBottom: '0.25rem', color: '#111' }}>
-                  I'm a Farmer
-                </h3>
-                <p style={{ fontSize: '0.85rem', color: '#6b7280', lineHeight: 1.4 }}>
-                  I want to rent tractors for my farm
-                </p>
-              </div>
-            </button>
+              {t('auth.signInBtn')}
+            </Link>
+          </span>
+        );
+      } else {
+        setError(err.message || 'Registration failed. Please try again.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
 
-            {/* Tractor Owner Card */}
-            <button
-              onClick={() => handleRoleSelect('OWNER')}
-              disabled={loading}
-              style={{
-                padding: '2rem 1.5rem',
-                borderRadius: '16px',
-                border: '2px solid #e5e7eb',
-                background: '#fff',
-                cursor: loading ? 'not-allowed' : 'pointer',
-                transition: 'all 0.2s ease',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: '1rem',
-                opacity: loading ? 0.7 : 1
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = '#3b82f6';
-                e.currentTarget.style.background = 'rgba(59, 130, 246, 0.05)';
-                e.currentTarget.style.transform = 'translateY(-2px)';
-                e.currentTarget.style.boxShadow = '0 8px 24px rgba(59, 130, 246, 0.15)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = '#e5e7eb';
-                e.currentTarget.style.background = '#fff';
-                e.currentTarget.style.transform = 'translateY(0)';
-                e.currentTarget.style.boxShadow = 'none';
-              }}
-            >
-              <div style={{
-                width: 56, height: 56, borderRadius: '16px',
-                background: 'linear-gradient(135deg, #eff6ff, #dbeafe)',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                color: '#3b82f6'
-              }}>
-                <Tractor size={28} />
-              </div>
-              <div>
-                <h3 style={{ fontSize: '1.15rem', fontWeight: 700, marginBottom: '0.25rem', color: '#111' }}>
-                  Tractor Owner
-                </h3>
-                <p style={{ fontSize: '0.85rem', color: '#6b7280', lineHeight: 1.4 }}>
-                  I have tractors to rent out
-                </p>
-              </div>
-            </button>
-          </div>
-
-          {loading && (
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Setting up your account...</p>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // ─── Registration Form ────────────────────────────────────
   return (
-    <div className="auth-container card">
-      <h2 style={{ fontSize: '1.875rem', fontWeight: 'bold', marginBottom: '1.5rem', textAlign: 'center' }}>Create Account</h2>
+    <div className="auth-container" style={{ maxWidth: '520px' }}>
+      <div className="card" style={{ padding: '2rem' }}>
+        <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
+          <h1 style={{ fontSize: '1.55rem', fontWeight: 700, color: 'var(--text-color)' }}>
+            {t('auth.registerTitle')}
+          </h1>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginTop: '0.3rem' }}>
+            {t('auth.registerSub')}
+          </p>
+        </div>
 
-      {error && (
-        <div style={{
-          background: 'rgba(239, 68, 68, 0.1)',
-          border: '1px solid rgba(239, 68, 68, 0.3)',
-          color: '#ef4444',
-          padding: '0.75rem 1rem',
-          borderRadius: '8px',
-          marginBottom: '1rem',
-          fontSize: '0.875rem',
-          textAlign: 'center'
-        }}>
-          {error}
-        </div>
-      )}
+        {error && (
+          <div className="alert-banner alert-error">
+            <div className="alert-banner-content">
+              <AlertCircle size={17} style={{ flexShrink: 0 }} />
+              <div>{error}</div>
+            </div>
+          </div>
+        )}
 
-      {/* Social Sign-Up Buttons — First */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginBottom: '1.5rem' }}>
-        <button
-          type="button"
-          className="btn btn-google"
-          onClick={handleGoogleSignup}
-          disabled={loading}
-          style={{
-            background: '#fff',
-            color: '#444',
-            border: '1px solid #ddd',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '0.75rem',
-            fontWeight: 500,
-            width: '100%',
-            padding: '0.75rem 0',
-            fontSize: '1rem',
-            borderRadius: '6px',
-            boxShadow: '0 1px 4px rgba(0,0,0,0.04)',
-            cursor: loading ? 'not-allowed' : 'pointer',
-            opacity: loading ? 0.7 : 1
-          }}
-        >
-          <img src="https://www.svgrepo.com/show/475656/google-color.svg" alt="Google" style={{ width: 22, height: 22 }} />
-          Sign up with Google
-        </button>
-        <button
-          type="button"
-          className="btn btn-facebook"
-          onClick={handleFacebookSignup}
-          disabled={loading}
-          style={{
-            background: '#1877f3',
-            color: '#fff',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '0.75rem',
-            fontWeight: 500,
-            width: '100%',
-            padding: '0.75rem 0',
-            fontSize: '1rem',
-            borderRadius: '6px',
-            border: 'none',
-            boxShadow: '0 1px 4px rgba(24,119,243,0.08)',
-            cursor: loading ? 'not-allowed' : 'pointer',
-            opacity: loading ? 0.7 : 1
-          }}
-        >
-          <img src="https://www.svgrepo.com/show/475647/facebook-color.svg" alt="Facebook" style={{ width: 22, height: 22, background: '#fff', borderRadius: '50%' }} />
-          Sign up with Facebook
-        </button>
-      </div>
+        {/* Unified Role Toggle */}
+        <div style={{ marginBottom: '1.25rem' }}>
+          <label className="form-label">{t('auth.accountType')}</label>
+          <div className="form-grid-2">
+            {[
+              { id: 'FARMER', label: t('roles.farmer'), desc: t('auth.rentTractors'), Icon: Wheat },
+              { id: 'OWNER', label: t('roles.owner'), desc: t('auth.listEquipment'), Icon: Tractor }
+            ].map((roleOpt) => {
+              const selected = formData.role === roleOpt.id;
+              return (
+                <button
+                  key={roleOpt.id}
+                  type="button"
+                  onClick={() => setFormData({ ...formData, role: roleOpt.id })}
+                  disabled={loading}
+                  style={{
+                    padding: '0.9rem 0.75rem',
+                    borderRadius: 'var(--radius)',
+                    border: selected ? '2px solid var(--primary-color)' : '1px solid var(--border-strong)',
+                    background: selected ? 'var(--primary-subtle)' : 'var(--surface-color)',
+                    cursor: loading ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '0.3rem',
+                    transition: 'all 0.15s ease',
+                    fontFamily: 'inherit'
+                  }}
+                >
+                  <roleOpt.Icon size={20} color={selected ? 'var(--primary-color)' : 'var(--text-muted)'} />
+                  <span style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-color)' }}>{roleOpt.label}</span>
+                  <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>{roleOpt.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-      {/* Divider */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: '1rem',
-        margin: '0 0 1.5rem',
-        color: 'var(--text-muted)',
-        fontSize: '0.85rem'
-      }}>
-        <div style={{ flex: 1, height: '1px', background: 'var(--border-color, #e5e7eb)' }} />
-        <span>or register with email</span>
-        <div style={{ flex: 1, height: '1px', background: 'var(--border-color, #e5e7eb)' }} />
-      </div>
+        <form onSubmit={handleSubmit}>
+          <div className="form-group">
+            <label className="form-label" htmlFor="reg-name">{t('auth.fullName')}</label>
+            <input
+              id="reg-name"
+              type="text"
+              required
+              className="input-field"
+              value={formData.name}
+              onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+              disabled={loading}
+            />
+          </div>
 
-      <form onSubmit={handleSubmit}>
-        <div className="form-group">
-          <label className="form-label">Full Name</label>
-          <input
-            type="text"
-            required
-            className="input-field"
-            value={formData.name}
-            onChange={(e) => setFormData({...formData, name: e.target.value})}
-            disabled={loading}
-          />
-        </div>
-        <div className="form-group">
-          <label className="form-label">Email</label>
-          <input
-            type="email"
-            required
-            className="input-field"
-            value={formData.email}
-            onChange={(e) => setFormData({...formData, email: e.target.value})}
-            disabled={loading}
-          />
-        </div>
-        <div className="form-group">
-          <label className="form-label">Password</label>
-          <input
-            type="password"
-            required
-            className="input-field"
-            placeholder="At least 6 characters"
-            value={formData.password}
-            onChange={(e) => setFormData({...formData, password: e.target.value})}
-            disabled={loading}
-          />
-        </div>
-        <div className="form-group">
-          <label className="form-label">Confirm Password</label>
-          <input
-            type="password"
-            required
-            className="input-field"
-            value={formData.confirmPassword}
-            onChange={(e) => setFormData({...formData, confirmPassword: e.target.value})}
-            disabled={loading}
-          />
-        </div>
-        <div className="form-group">
-          <label className="form-label">I am a</label>
-          <select
-            className="input-field"
-            value={formData.role}
-            onChange={(e) => setFormData({...formData, role: e.target.value})}
+          <div className="form-group">
+            <label className="form-label" htmlFor="reg-email">{t('auth.emailLabel')} *</label>
+            <input
+              id="reg-email"
+              type="email"
+              required
+              className="input-field"
+              placeholder="you@example.com"
+              value={formData.email}
+              onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+              disabled={loading}
+            />
+          </div>
+
+          <div className="form-grid-2">
+            <div className="form-group">
+              <label className="form-label" htmlFor="reg-phone">{t('auth.phone')}</label>
+              <input
+                id="reg-phone"
+                type="tel"
+                className="input-field"
+                placeholder="+91 9876543210"
+                value={formData.phone}
+                onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                disabled={loading}
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label" htmlFor="reg-city">{t('auth.city')}</label>
+              <input
+                id="reg-city"
+                type="text"
+                className="input-field"
+                value={formData.city}
+                onChange={(e) => setFormData({ ...formData, city: e.target.value })}
+                disabled={loading}
+              />
+            </div>
+          </div>
+
+          <div className="form-grid-2">
+            <div className="form-group">
+              <label className="form-label" htmlFor="reg-password">{t('auth.passwordLabel')} *</label>
+              <input
+                id="reg-password"
+                type="password"
+                required
+                className="input-field"
+                value={formData.password}
+                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                disabled={loading}
+              />
+            </div>
+            <div className="form-group">
+              <label className="form-label" htmlFor="reg-confirm">{t('auth.confirmPassword')}</label>
+              <input
+                id="reg-confirm"
+                type="password"
+                required
+                className="input-field"
+                value={formData.confirmPassword}
+                onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
+                disabled={loading}
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            className="btn btn-primary"
+            style={{ width: '100%', marginTop: '0.5rem', padding: '0.75rem' }}
             disabled={loading}
           >
-            <option value="FARMER">Farmer (I want to rent)</option>
-            <option value="OWNER">Tractor Owner (I have tractors)</option>
-          </select>
-        </div>
-        <button
-          type="submit"
-          className="btn btn-primary"
-          style={{ width: '100%', marginTop: '1rem' }}
-          disabled={loading}
-        >
-          {loading ? 'Creating account...' : 'Register'}
-        </button>
-        <p style={{ marginTop: '1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-          Already have an account? <Link to="/login" style={{ color: 'var(--primary-color)', fontWeight: 500 }}>Login</Link>
-        </p>
-      </form>
+            {loading
+              ? t('auth.creatingAccount')
+              : formData.role === 'OWNER'
+                ? t('auth.createOwnerBtn')
+                : t('auth.createFarmerBtn')}
+          </button>
+
+          <p style={{ marginTop: '1.25rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+            {t('auth.haveAccount')}{' '}
+            <Link to="/login" style={{ color: 'var(--primary-color)', fontWeight: 600 }}>
+              {t('auth.signInBtn')}
+            </Link>
+          </p>
+        </form>
+      </div>
     </div>
   );
 };

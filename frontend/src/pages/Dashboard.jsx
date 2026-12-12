@@ -1,246 +1,293 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { Link, useNavigate } from 'react-router-dom';
-import { db } from '../firebase';
-import { collection, query, where, getDocs, orderBy } from 'firebase/firestore';
-import { TrendingUp, Clock, Check, X, AlertCircle, Zap, Tractor, Plus, BookOpen, Settings } from 'lucide-react';
+import { tractorsApi, bookingsApi } from '../services/api';
+import {
+  Clock, Check, X, AlertCircle, Tractor, Plus, BookOpen,
+  Settings, IndianRupee, UserCheck, ArrowRight, FileText, Compass
+} from 'lucide-react';
 
 const Dashboard = () => {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const [stats, setStats] = useState({
     totalTractors: 0,
     totalBookings: 0,
     pendingRequests: 0,
-    completedBookings: 0
+    completedBookings: 0,
+    totalMoney: 0
   });
   const [recentBookings, setRecentBookings] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
-    if (user?.uid && user?.role) {
-      fetchDashboardData();
-    }
-  }, [user]);
+  const fetchDashboardData = useCallback(async (forceRefresh = false) => {
+    if (!user?.uid || !user?.role) return;
 
-  const fetchDashboardData = async () => {
     try {
       setLoading(true);
+      setError('');
       const isOwner = user.role === 'OWNER';
+      const opts = { skipCache: forceRefresh };
 
       if (isOwner) {
-        // Owner: count their tractors
-        const tractorsSnap = await getDocs(
-          query(collection(db, 'tractors'), where('ownerId', '==', user.uid))
-        );
+        const [tractors, bookings] = await Promise.all([
+          tractorsApi.list({ ownerId: user.uid }, opts),
+          bookingsApi.list({ ownerId: user.uid }, opts)
+        ]);
 
-        // Owner: count bookings for their tractors
-        const bookingsSnap = await getDocs(
-          query(collection(db, 'bookings'), where('ownerId', '==', user.uid))
-        );
-
-        const bookings = bookingsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const pending = bookings.filter(b => b.status === 'pending').length;
-        const completed = bookings.filter(b => b.status === 'approved' || b.status === 'completed').length;
+        const confirmedList = bookings.filter(b => b.status === 'approved' || b.status === 'completed');
+        const earnings = confirmedList.reduce((sum, b) => sum + Number(b.totalAmount || 0), 0);
 
         setStats({
-          totalTractors: tractorsSnap.size,
+          totalTractors: tractors.length,
           totalBookings: bookings.length,
           pendingRequests: pending,
-          completedBookings: completed
+          completedBookings: confirmedList.length,
+          totalMoney: earnings
         });
-
-        // Recent bookings (last 5)
-        setRecentBookings(bookings.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 5));
-
+        setRecentBookings(bookings.slice(0, 5));
       } else {
-        // Farmer: count their bookings
-        const bookingsSnap = await getDocs(
-          query(collection(db, 'bookings'), where('farmerId', '==', user.uid))
-        );
-
-        const bookings = bookingsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const bookings = await bookingsApi.list({ renterId: user.uid }, opts);
         const pending = bookings.filter(b => b.status === 'pending').length;
-        const confirmed = bookings.filter(b => b.status === 'approved' || b.status === 'completed').length;
+        const confirmedList = bookings.filter(b => b.status === 'approved' || b.status === 'completed');
+        const spent = confirmedList.reduce((sum, b) => sum + Number(b.totalAmount || 0), 0);
 
         setStats({
           totalTractors: 0,
           totalBookings: bookings.length,
           pendingRequests: pending,
-          completedBookings: confirmed
+          completedBookings: confirmedList.length,
+          totalMoney: spent
         });
-
-        setRecentBookings(bookings.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 5));
+        setRecentBookings(bookings.slice(0, 5));
       }
     } catch (err) {
       console.error('Dashboard data error:', err);
+      setError(err.message || 'Failed to load dashboard data.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.uid, user?.role]);
+
+  useEffect(() => {
+    fetchDashboardData();
+  }, [fetchDashboardData]);
+
+  useEffect(() => {
+    if (user && !user.role) {
+      navigate('/register', { replace: true });
+    }
+  }, [user, navigate]);
 
   if (!user) {
     return (
-      <div className="container" style={{ padding: '3rem 1rem', textAlign: 'center' }}>
-        <div className="card" style={{ maxWidth: '400px', margin: '0 auto', padding: '3rem' }}>
-          <p style={{ color: '#6b7280', marginBottom: '1rem' }}>Please log in to view your dashboard.</p>
-          <Link to="/login" className="btn btn-primary">Login</Link>
-        </div>
+      <div className="empty-box" style={{ maxWidth: '440px', margin: '2rem auto' }}>
+        <p style={{ color: 'var(--text-muted)', marginBottom: '1.25rem' }}>{t('auth.signInSub')}</p>
+        <Link to="/login" className="btn btn-primary">{t('nav.signIn')}</Link>
       </div>
     );
   }
 
-  if (!user.role) {
-    navigate('/register', { replace: true });
-    return null;
-  }
+  if (!user.role) return null;
 
   const isOwner = user.role === 'OWNER';
+  const needsProfileContact = !user.phone || !user.city;
 
-  const getStatusBadge = (status) => {
-    const styles = {
-      pending: { bg: '#fef3c7', color: '#d97706', text: '⏳ Pending' },
-      approved: { bg: '#d1fae5', color: '#059669', text: '✓ Approved' },
-      rejected: { bg: '#fee2e2', color: '#dc2626', text: '✕ Rejected' },
-      completed: { bg: '#dbeafe', color: '#2563eb', text: '✓ Completed' }
+  const renderStatusBadge = (status) => {
+    const map = {
+      pending: { cls: 'badge-pending', label: t('status.pending'), Icon: Clock },
+      approved: { cls: 'badge-approved', label: t('status.approved'), Icon: Check },
+      completed: { cls: 'badge-completed', label: t('status.completed'), Icon: Check },
+      rejected: { cls: 'badge-rejected', label: t('status.rejected'), Icon: X },
+      cancelled: { cls: 'badge-cancelled', label: t('status.cancelled'), Icon: X }
     };
-    const s = styles[status] || styles.pending;
+    const item = map[status] || map.pending;
+    const StatusIcon = item.Icon;
     return (
-      <span style={{
-        fontSize: '0.75rem', fontWeight: 600,
-        background: s.bg, color: s.color,
-        padding: '0.2rem 0.6rem', borderRadius: '100px'
-      }}>
-        {s.text}
+      <span className={`badge ${item.cls}`}>
+        <StatusIcon size={12} /> {item.label}
       </span>
     );
   };
 
   return (
-    <div style={{ background: '#f8fafc', minHeight: 'calc(100vh - 64px)' }}>
-      {/* Header */}
-      <div style={{
-        background: 'linear-gradient(135deg, #166534, #15803d)',
-        padding: '2rem 0', color: '#fff'
-      }}>
-        <div className="container">
-          <h1 style={{ fontSize: '1.75rem', fontWeight: 800 }}>
-            Welcome back, {user.name}! 👋
-          </h1>
-          <p style={{ opacity: 0.85, marginTop: '0.25rem' }}>
-            Your {isOwner ? 'Owner' : 'Farmer'} Dashboard
+    <div>
+      <div className="page-header-bar">
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+            <h1 className="page-title">{t('dashboard.welcome')}, {user.name}</h1>
+            <span className="badge badge-primary">{isOwner ? t('roles.owner') : t('roles.farmer')}</span>
+          </div>
+          <p className="page-subtitle">
+            {isOwner ? t('dashboard.ownerSub') : t('dashboard.farmerSub')}
           </p>
         </div>
+
+        <Link to={isOwner ? '/add-tractor' : '/tractors'} className="btn btn-primary">
+          {isOwner ? <><Plus size={16} /> {t('nav.addTractor')}</> : <><Tractor size={16} /> {t('nav.browseTractors')}</>}
+        </Link>
       </div>
 
-      <div className="container" style={{ padding: '2rem 1rem' }}>
-        {/* Stats Grid */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-          gap: '1rem', marginBottom: '2rem'
-        }}>
-          {isOwner ? (
-            <>
-              <StatCard icon={<Tractor size={22} />} label="My Tractors" value={stats.totalTractors} color="#3b82f6" link="/my-tractors" />
-              <StatCard icon={<Clock size={22} />} label="Pending Requests" value={stats.pendingRequests} color="#f59e0b" link="/booking-requests" />
-              <StatCard icon={<Check size={22} />} label="Approved Bookings" value={stats.completedBookings} color="#22c55e" />
-              <StatCard icon={<BookOpen size={22} />} label="Total Bookings" value={stats.totalBookings} color="#8b5cf6" />
-            </>
-          ) : (
-            <>
-              <StatCard icon={<BookOpen size={22} />} label="Total Bookings" value={stats.totalBookings} color="#3b82f6" link="/my-bookings" />
-              <StatCard icon={<Clock size={22} />} label="Pending" value={stats.pendingRequests} color="#f59e0b" />
-              <StatCard icon={<Check size={22} />} label="Confirmed" value={stats.completedBookings} color="#22c55e" />
-            </>
-          )}
+      {needsProfileContact && (
+        <div className="alert-banner alert-warning">
+          <div className="alert-banner-content">
+            <UserCheck size={18} style={{ flexShrink: 0 }} />
+            <span>
+              {t('dashboard.profileTip')}{' '}
+              {isOwner ? t('dashboard.profileTipFarmers') : t('dashboard.profileTipOwners')}{' '}
+              {t('dashboard.profileTipEnd')}
+            </span>
+          </div>
+          <Link to="/profile" style={{ fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+            {t('dashboard.completeProfile')} <ArrowRight size={15} />
+          </Link>
         </div>
+      )}
 
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
-          gap: '1.5rem'
-        }}>
-          {/* Recent Bookings */}
-          <div style={{
-            background: '#fff', borderRadius: '16px', border: '1px solid #e5e7eb',
-            overflow: 'hidden'
-          }}>
-            <div style={{
-              padding: '1.25rem 1.5rem', borderBottom: '1px solid #f0f0f0',
-              display: 'flex', justifyContent: 'space-between', alignItems: 'center'
-            }}>
-              <h2 style={{ fontSize: '1.1rem', fontWeight: 700 }}>
-                📋 Recent {isOwner ? 'Booking Requests' : 'Bookings'}
-              </h2>
-              <Link to={isOwner ? '/booking-requests' : '/my-bookings'} style={{
-                fontSize: '0.85rem', color: '#22c55e', fontWeight: 500, textDecoration: 'none'
-              }}>
-                View All →
-              </Link>
-            </div>
+      {!loading && isOwner && stats.totalTractors === 0 && (
+        <div className="alert-banner alert-info">
+          <div className="alert-banner-content">
+            <Tractor size={18} style={{ flexShrink: 0 }} />
+            <span>{t('dashboard.noTractorsTip')}</span>
+          </div>
+          <Link to="/add-tractor" className="btn btn-primary btn-sm">
+            {t('dashboard.listFirstTractor')}
+          </Link>
+        </div>
+      )}
 
-            <div style={{ padding: '1rem 1.5rem' }}>
-              {loading ? (
-                <p style={{ color: '#9ca3af', textAlign: 'center', padding: '2rem 0' }}>Loading...</p>
-              ) : recentBookings.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '2.5rem 1rem' }}>
-                  <AlertCircle size={40} color="#d1d5db" style={{ margin: '0 auto 0.75rem' }} />
-                  <p style={{ color: '#9ca3af', fontSize: '0.9rem' }}>
-                    {isOwner ? 'No booking requests yet' : 'No bookings yet'}
-                  </p>
-                  <Link to={isOwner ? '/add-tractor' : '/tractors'} className="btn btn-primary" style={{
-                    marginTop: '1rem', padding: '0.5rem 1.25rem', fontSize: '0.85rem'
-                  }}>
-                    {isOwner ? 'Add Tractor' : 'Browse Tractors'}
-                  </Link>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                  {recentBookings.map(b => (
-                    <div key={b.id} style={{
-                      padding: '0.75rem', borderRadius: '8px', border: '1px solid #f0f0f0',
-                      display: 'flex', justifyContent: 'space-between', alignItems: 'center'
-                    }}>
-                      <div>
-                        <p style={{ fontWeight: 600, fontSize: '0.95rem' }}>{b.tractorName}</p>
-                        <p style={{ color: '#9ca3af', fontSize: '0.8rem' }}>
-                          {b.bookingDate} • {b.duration}hrs • ₹{b.totalAmount}
-                        </p>
-                      </div>
-                      {getStatusBadge(b.status)}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+      {error && (
+        <div className="alert-banner alert-error">
+          <div className="alert-banner-content">
+            <AlertCircle size={17} />
+            <span>{error}</span>
+          </div>
+          <button onClick={() => fetchDashboardData(true)} className="btn btn-secondary btn-sm">
+            {t('common.retry')}
+          </button>
+        </div>
+      )}
+
+      <div className="stats-grid">
+        {isOwner ? (
+          <>
+            <StatTile icon={<Tractor size={20} />} label={t('dashboard.listedTractors')} value={stats.totalTractors} onClick={() => navigate('/my-tractors')} />
+            <StatTile icon={<Clock size={20} />} label={t('dashboard.pendingRequests')} value={stats.pendingRequests} onClick={() => navigate('/booking-requests')} />
+            <StatTile icon={<Check size={20} />} label={t('dashboard.confirmedRentals')} value={stats.completedBookings} onClick={() => navigate('/booking-requests')} />
+            <StatTile icon={<IndianRupee size={20} />} label={t('dashboard.totalEarnings')} value={`₹${stats.totalMoney.toLocaleString()}`} />
+          </>
+        ) : (
+          <>
+            <StatTile icon={<BookOpen size={20} />} label={t('dashboard.totalBookings')} value={stats.totalBookings} onClick={() => navigate('/my-bookings')} />
+            <StatTile icon={<Clock size={20} />} label={t('dashboard.pendingApproval')} value={stats.pendingRequests} onClick={() => navigate('/my-bookings')} />
+            <StatTile icon={<Check size={20} />} label={t('dashboard.confirmedRentals')} value={stats.completedBookings} onClick={() => navigate('/my-bookings')} />
+            <StatTile icon={<IndianRupee size={20} />} label={t('dashboard.totalSpend')} value={`₹${stats.totalMoney.toLocaleString()}`} />
+          </>
+        )}
+      </div>
+
+      <div className="two-col-grid">
+        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+          <div
+            style={{
+              padding: '1.1rem 1.35rem',
+              borderBottom: '1px solid var(--border-color)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center'
+            }}
+          >
+            <h2 style={{ fontSize: '1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <FileText size={17} color="var(--primary-color)" />
+              {isOwner ? t('dashboard.recentRequests') : t('dashboard.recentBookings')}
+            </h2>
+            <Link
+              to={isOwner ? '/booking-requests' : '/my-bookings'}
+              style={{ fontSize: '0.84rem', color: 'var(--primary-color)', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
+            >
+              {t('common.viewAll')} <ArrowRight size={14} />
+            </Link>
           </div>
 
-          {/* Quick Actions */}
-          <div style={{
-            background: '#fff', borderRadius: '16px', border: '1px solid #e5e7eb',
-            overflow: 'hidden'
-          }}>
-            <div style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid #f0f0f0' }}>
-              <h2 style={{ fontSize: '1.1rem', fontWeight: 700 }}>⚡ Quick Actions</h2>
-            </div>
+          <div style={{ padding: '1rem 1.35rem' }}>
+            {loading ? (
+              <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '2rem 0', fontSize: '0.9rem' }}>
+                {t('common.loading')}
+              </p>
+            ) : recentBookings.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '2.25rem 1rem' }}>
+                <div className="empty-box-icon">
+                  <BookOpen size={22} />
+                </div>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1rem' }}>
+                  {isOwner ? t('dashboard.noRequestsYet') : t('dashboard.noBookingsYet')}
+                </p>
+                <Link to={isOwner ? '/my-tractors' : '/tractors'} className="btn btn-primary btn-sm">
+                  {isOwner ? t('dashboard.manageTractors') : t('nav.browseTractors')}
+                </Link>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                {recentBookings.map(b => (
+                  <div
+                    key={b.id}
+                    onClick={() => navigate(isOwner ? '/booking-requests' : '/my-bookings')}
+                    className="card-interactive"
+                    style={{
+                      padding: '0.8rem 0.95rem',
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px solid var(--border-color)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '0.75rem',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <div>
+                      <p style={{ fontWeight: 600, fontSize: '0.92rem', color: 'var(--text-color)' }}>{b.tractorName}</p>
+                      <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '0.1rem' }}>
+                        {isOwner ? `${b.farmerName} • ` : `${b.ownerName} • `}
+                        {b.bookingDate} • {b.duration} {t('common.hours')} • ₹{Number(b.totalAmount).toLocaleString()}
+                      </p>
+                    </div>
+                    {renderStatusBadge(b.status)}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
 
-            <div style={{ padding: '1rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              {isOwner ? (
-                <>
-                  <ActionLink to="/add-tractor" icon={<Plus size={18} />} title="Add Tractor" desc="List a new tractor" />
-                  <ActionLink to="/my-tractors" icon={<Tractor size={18} />} title="My Tractors" desc="Manage all listings" />
-                  <ActionLink to="/booking-requests" icon={<Clock size={18} />} title="Booking Requests" desc="Review requests" />
-                  <ActionLink to="/settings" icon={<Settings size={18} />} title="Settings" desc="Update profile" />
-                </>
-              ) : (
-                <>
-                  <ActionLink to="/tractors" icon={<Tractor size={18} />} title="Browse Tractors" desc="Find & book tractors" />
-                  <ActionLink to="/my-bookings" icon={<BookOpen size={18} />} title="My Bookings" desc="View your bookings" />
-                  <ActionLink to="/settings" icon={<Settings size={18} />} title="Settings" desc="Update profile" />
-                </>
-              )}
-            </div>
+        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+          <div style={{ padding: '1.1rem 1.35rem', borderBottom: '1px solid var(--border-color)' }}>
+            <h2 style={{ fontSize: '1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <Compass size={17} color="var(--primary-color)" />
+              {t('dashboard.quickNav')}
+            </h2>
+          </div>
+
+          <div style={{ padding: '1rem 1.35rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+            {isOwner ? (
+              <>
+                <ActionLink to="/add-tractor" icon={<Plus size={17} />} title={t('nav.addTractor')} desc={t('dashboard.addTractorDesc')} />
+                <ActionLink to="/my-tractors" icon={<Tractor size={17} />} title={t('nav.myTractors')} desc={t('dashboard.myTractorsDesc')} />
+                <ActionLink to="/booking-requests" icon={<Clock size={17} />} title={t('nav.bookingRequests')} desc={t('dashboard.requestsDesc')} />
+                <ActionLink to="/profile" icon={<UserCheck size={17} />} title={t('nav.myProfile')} desc={t('dashboard.profileDesc')} />
+                <ActionLink to="/settings" icon={<Settings size={17} />} title={t('nav.accountSettings')} desc={t('dashboard.settingsDesc')} />
+              </>
+            ) : (
+              <>
+                <ActionLink to="/tractors" icon={<Tractor size={17} />} title={t('nav.browseTractors')} desc={t('dashboard.browseDesc')} />
+                <ActionLink to="/my-bookings" icon={<BookOpen size={17} />} title={t('nav.myBookings')} desc={t('dashboard.myBookingsDesc')} />
+                <ActionLink to="/profile" icon={<UserCheck size={17} />} title={t('nav.myProfile')} desc={t('dashboard.profileDesc')} />
+                <ActionLink to="/settings" icon={<Settings size={17} />} title={t('nav.accountSettings')} desc={t('dashboard.settingsDesc')} />
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -248,48 +295,52 @@ const Dashboard = () => {
   );
 };
 
-const StatCard = ({ icon, label, value, color, link }) => (
-  <div style={{
-    background: '#fff', borderRadius: '12px', border: '1px solid #e5e7eb',
-    padding: '1.25rem 1.5rem', display: 'flex', alignItems: 'center', gap: '1rem',
-    cursor: link ? 'pointer' : 'default'
-  }}
-    onClick={() => link && (window.location.href = link)}
-  >
-    <div style={{
-      width: 44, height: 44, borderRadius: '10px',
-      background: `${color}15`, display: 'flex', alignItems: 'center', justifyContent: 'center',
-      color: color
-    }}>
-      {icon}
-    </div>
+const StatTile = ({ icon, label, value, onClick }) => (
+  <div className={`stat-tile ${onClick ? 'clickable' : ''}`} onClick={onClick}>
+    <div className="stat-icon-box">{icon}</div>
     <div>
-      <p style={{ fontSize: '0.8rem', color: '#9ca3af', fontWeight: 500 }}>{label}</p>
-      <p style={{ fontSize: '1.5rem', fontWeight: 800, color: '#111' }}>{value}</p>
+      <p className="stat-tile-label">{label}</p>
+      <p className="stat-tile-value">{value}</p>
     </div>
   </div>
 );
 
 const ActionLink = ({ to, icon, title, desc }) => (
-  <Link to={to} style={{
-    display: 'flex', alignItems: 'center', gap: '0.75rem',
-    padding: '0.75rem', borderRadius: '8px', textDecoration: 'none',
-    color: 'inherit', border: '1px solid #f0f0f0', transition: 'all 0.15s'
-  }}
-    onMouseOver={(e) => e.currentTarget.style.background = '#f8fafc'}
-    onMouseOut={(e) => e.currentTarget.style.background = 'transparent'}
+  <Link
+    to={to}
+    className="card-interactive"
+    style={{
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '0.75rem',
+      padding: '0.75rem 0.9rem',
+      borderRadius: 'var(--radius-sm)',
+      border: '1px solid var(--border-color)'
+    }}
   >
-    <div style={{
-      width: 36, height: 36, borderRadius: '8px',
-      background: '#f0fdf4', display: 'flex', alignItems: 'center', justifyContent: 'center',
-      color: '#16a34a'
-    }}>
-      {icon}
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+      <div
+        style={{
+          width: 36,
+          height: 36,
+          borderRadius: 'var(--radius-sm)',
+          background: 'var(--primary-subtle)',
+          color: 'var(--primary-color)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flexShrink: 0
+        }}
+      >
+        {icon}
+      </div>
+      <div>
+        <p style={{ fontWeight: 600, fontSize: '0.88rem', color: 'var(--text-color)' }}>{title}</p>
+        <p style={{ color: 'var(--text-muted)', fontSize: '0.78rem' }}>{desc}</p>
+      </div>
     </div>
-    <div>
-      <p style={{ fontWeight: 600, fontSize: '0.9rem' }}>{title}</p>
-      <p style={{ color: '#9ca3af', fontSize: '0.8rem' }}>{desc}</p>
-    </div>
+    <ArrowRight size={15} color="var(--text-muted)" />
   </Link>
 );
 

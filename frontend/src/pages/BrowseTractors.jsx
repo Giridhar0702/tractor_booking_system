@@ -1,142 +1,167 @@
-import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState, useEffect, useCallback } from 'react';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { db } from '../firebase';
-import { collection, getDocs, query, orderBy, addDoc, where } from 'firebase/firestore';
-import { Search, MapPin, Zap, DollarSign, Tractor, X, Calendar, Clock, FileText } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
+import { tractorsApi, bookingsApi } from '../services/api';
+import {
+  Search, MapPin, Zap, IndianRupee, Tractor, X, Calendar,
+  Clock, FileText, Plus, CheckCircle, AlertCircle, Send
+} from 'lucide-react';
 
 const BrowseTractors = () => {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [tractors, setTractors] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   // Filter states
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('all');
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get('search') || '');
+  const [selectedCategory, setSelectedCategory] = useState(() => searchParams.get('category') || 'all');
+  const [maxPrice, setMaxPrice] = useState('');
+  const [minHp, setMinHp] = useState('');
   const [sortBy, setSortBy] = useState('newest');
 
   // Booking modal
   const [showBookingModal, setShowBookingModal] = useState(false);
   const [selectedTractor, setSelectedTractor] = useState(null);
-  const [booking, setBooking] = useState({ date: '', duration: '', notes: '' });
+  const [booking, setBooking] = useState({ date: '', duration: '4', notes: '' });
   const [bookingLoading, setBookingLoading] = useState(false);
   const [bookingSuccess, setBookingSuccess] = useState('');
   const [availabilityError, setAvailabilityError] = useState('');
 
-  useEffect(() => {
-    fetchTractors();
-  }, []);
+  const isOwner = user?.role === 'OWNER';
 
-  const fetchTractors = async () => {
+  const fetchTractors = useCallback(async (forceRefresh = false) => {
     try {
       setLoading(true);
       setError('');
-
-      const tractorsRef = collection(db, 'tractors');
-      const q = query(tractorsRef, orderBy('createdAt', 'desc'));
-      const snapshot = await getDocs(q);
-
-      const tractorList = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      }));
-
-      setTractors(tractorList);
+      const formattedTractors = await tractorsApi.list({}, { skipCache: forceRefresh });
+      setTractors(formattedTractors);
     } catch (err) {
       console.error('Failed to fetch tractors:', err);
-      setError('Failed to load tractors. Please try again.');
+      setError(err.message || 'Failed to load tractors from backend.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  // Filter and sort
-  const filteredTractors = tractors.filter(tractor => {
-    const matchesSearch =
-      tractor.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      tractor.location?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      tractor.ownerName?.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesCategory = selectedCategory === 'all' || tractor.category === selectedCategory;
-    const isAvailable = tractor.available !== false;
-    return matchesSearch && matchesCategory && isAvailable;
-  }).sort((a, b) => {
-    switch (sortBy) {
-      case 'price-low': return (a.pricePerHour || 0) - (b.pricePerHour || 0);
-      case 'price-high': return (b.pricePerHour || 0) - (a.pricePerHour || 0);
-      case 'hp-high': return (b.hp || 0) - (a.hp || 0);
-      case 'newest': return (b.createdAt || '').localeCompare(a.createdAt || '');
-      default: return 0;
-    }
-  });
+  useEffect(() => {
+    fetchTractors();
+  }, [fetchTractors]);
+
+  const filteredTractors = tractors
+    .filter(tractor => {
+      const q = searchQuery.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        tractor.name?.toLowerCase().includes(q) ||
+        tractor.location?.toLowerCase().includes(q) ||
+        tractor.ownerName?.toLowerCase().includes(q);
+      const matchesCategory = selectedCategory === 'all' || tractor.category === selectedCategory;
+      const matchesPrice = !maxPrice || Number(tractor.pricePerHour) <= Number(maxPrice);
+      const matchesHp = !minHp || Number(tractor.hp) >= Number(minHp);
+      const isAvailable = tractor.available !== false;
+      return matchesSearch && matchesCategory && matchesPrice && matchesHp && isAvailable;
+    })
+    .sort((a, b) => {
+      switch (sortBy) {
+        case 'price-low':
+          return (a.pricePerHour || 0) - (b.pricePerHour || 0);
+        case 'price-high':
+          return (b.pricePerHour || 0) - (a.pricePerHour || 0);
+        case 'hp-high':
+          return (b.hp || 0) - (a.hp || 0);
+        case 'newest':
+          return (b.createdAt || '').localeCompare(a.createdAt || '');
+        default:
+          return 0;
+      }
+    });
+
+  const hasActiveFilters = Boolean(searchQuery || selectedCategory !== 'all' || maxPrice || minHp);
+
+  const clearAllFilters = () => {
+    setSearchQuery('');
+    setSelectedCategory('all');
+    setMaxPrice('');
+    setMinHp('');
+  };
 
   const openBookingModal = (tractor) => {
     if (!user) {
-      navigate('/login');
+      navigate('/login?redirect=/tractors');
       return;
     }
-    if (user.role === 'OWNER') {
-      alert('Owners cannot book tractors. Switch to a Farmer account.');
+    if (isOwner) {
+      if (tractor.ownerId === user.uid) {
+        navigate('/my-tractors');
+      }
       return;
     }
     setSelectedTractor(tractor);
-    setBooking({ date: '', duration: '', notes: '' });
+    setBooking({ date: '', duration: '4', notes: '' });
     setBookingSuccess('');
     setAvailabilityError('');
     setShowBookingModal(true);
   };
 
+  const todayStr = new Date().toISOString().split('T')[0];
+  const upcomingBookedDates = (selectedTractor?.bookedDates || [])
+    .filter(d => d >= todayStr)
+    .sort();
+
+  const handleDateChange = (nextDate) => {
+    setBooking(prev => ({ ...prev, date: nextDate }));
+    if (selectedTractor?.bookedDates?.includes(nextDate)) {
+      setAvailabilityError('This tractor is already reserved on that date. Please pick another date.');
+    } else {
+      setAvailabilityError('');
+    }
+  };
+
   const handleBookingSubmit = async () => {
-    if (!booking.date) return alert('Please select a date');
-    if (!booking.duration || booking.duration <= 0) return alert('Please enter duration');
+    if (!booking.date) {
+      setAvailabilityError('Please select a booking date.');
+      return;
+    }
+    if (selectedTractor?.bookedDates?.includes(booking.date)) {
+      setAvailabilityError('This tractor is already reserved on that date. Please choose a different date.');
+      return;
+    }
+    if (!booking.duration || Number(booking.duration) <= 0) {
+      setAvailabilityError('Please enter a valid duration in hours.');
+      return;
+    }
 
     setBookingLoading(true);
+    setAvailabilityError('');
     try {
-      // Prevent double-booking for the same tractor & date
-      const bookingsRef = collection(db, 'bookings');
-      const availabilityQuery = query(
-        bookingsRef,
-        where('tractorId', '==', selectedTractor.id),
-        where('bookingDate', '==', booking.date),
-        where('status', 'in', ['pending', 'approved'])
-      );
-      const existingForDate = await getDocs(availabilityQuery);
-
-      if (!existingForDate.empty) {
-        setAvailabilityError('This tractor is already booked for that date. Please choose another date.');
-        setBookingLoading(false);
-        return;
-      }
-
       const totalAmount = Number(booking.duration) * Number(selectedTractor.pricePerHour);
 
-      await addDoc(collection(db, 'bookings'), {
+      await bookingsApi.create({
         tractorId: selectedTractor.id,
-        tractorName: selectedTractor.name,
-        ownerId: selectedTractor.ownerId,
-        ownerName: selectedTractor.ownerName,
-        farmerId: user.uid,
-        farmerName: user.name || 'Unknown',
-        farmerEmail: user.email || '',
-        bookingDate: booking.date,
+        renterId: user.uid,
+        date: booking.date,
         duration: Number(booking.duration),
-        totalAmount: totalAmount,
-        location: selectedTractor.location,
-        notes: booking.notes.trim(),
-        status: 'pending',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
+        totalAmount,
+        notes: booking.notes.trim()
       });
 
-      setBookingSuccess(`Booking request sent! Total: ₹${totalAmount}`);
-      setTimeout(() => {
-        setShowBookingModal(false);
-        setBookingSuccess('');
-      }, 2000);
+      setTractors(prev =>
+        prev.map(tr =>
+          tr.id === selectedTractor.id
+            ? { ...tr, bookedDates: [...(tr.bookedDates || []), booking.date] }
+            : tr
+        )
+      );
+
+      setBookingSuccess(`${booking.date} • ₹${totalAmount.toLocaleString()}`);
     } catch (err) {
       console.error('Booking failed:', err);
-      alert('Failed to create booking. Please try again.');
+      setAvailabilityError(err.message || 'Failed to create booking. Please try again.');
     } finally {
       setBookingLoading(false);
     }
@@ -144,383 +169,472 @@ const BrowseTractors = () => {
 
   return (
     <div>
-      {/* Search Header */}
-      <div style={{
-        background: 'linear-gradient(135deg, #166534, #15803d)',
-        padding: '2.5rem 0', color: '#fff'
-      }}>
-        <div className="container" style={{ textAlign: 'center' }}>
-          <h1 style={{ fontSize: '2rem', fontWeight: 800, marginBottom: '0.5rem' }}>
-            Find & Rent Tractors
-          </h1>
-          <p style={{ opacity: 0.85, marginBottom: '1.5rem' }}>
-            Discover the perfect tractor for your farming needs
-          </p>
+      <div className="page-header-bar">
+        <div>
+          <h1 className="page-title">{isOwner ? t('browse.ownerTitle') : t('browse.farmerTitle')}</h1>
+          <p className="page-subtitle">{isOwner ? t('browse.ownerSub') : t('browse.farmerSub')}</p>
+        </div>
+        {isOwner && (
+          <Link to="/add-tractor" className="btn btn-primary">
+            <Plus size={16} /> {t('nav.addTractor')}
+          </Link>
+        )}
+      </div>
 
-          <div style={{
-            maxWidth: '600px', margin: '0 auto',
-            display: 'flex', alignItems: 'center', gap: '0.5rem',
-            background: 'rgba(255,255,255,0.15)', borderRadius: '12px',
-            padding: '0.5rem 1rem', border: '1px solid rgba(255,255,255,0.2)'
-          }}>
-            <Search size={20} color="rgba(255,255,255,0.6)" />
+      {/* Responsive Search & Filter Panel */}
+      <div className="card" style={{ padding: '1.25rem', marginBottom: '1.5rem' }}>
+        <div className="filter-grid">
+          <div className="filter-search-span">
+            <Search size={17} color="var(--text-muted)" style={{ position: 'absolute', left: '0.85rem', pointerEvents: 'none' }} />
             <input
               type="text"
-              placeholder="Search by tractor name, location, or owner..."
+              className="input-field"
+              placeholder={t('browse.searchPlaceholder')}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              style={{
-                flex: 1, border: 'none', outline: 'none',
-                background: 'transparent', color: '#fff',
-                fontSize: '1rem', padding: '0.5rem'
-              }}
+              style={{ paddingLeft: '2.35rem', paddingRight: searchQuery ? '2.2rem' : '0.85rem' }}
             />
             {searchQuery && (
-              <button onClick={() => setSearchQuery('')} style={{
-                background: 'none', border: 'none', cursor: 'pointer', padding: '0.25rem'
-              }}>
-                <X size={18} color="rgba(255,255,255,0.6)" />
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                style={{
+                  position: 'absolute',
+                  right: '0.65rem',
+                  background: 'none',
+                  border: 'none',
+                  cursor: 'pointer',
+                  color: 'var(--text-muted)',
+                  display: 'flex'
+                }}
+              >
+                <X size={16} />
               </button>
             )}
           </div>
-        </div>
-      </div>
 
-      <div className="container" style={{ padding: '2rem 1rem' }}>
-        {/* Filter Bar */}
-        <div style={{
-          display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-          marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem'
-        }}>
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <input
+            type="number"
+            min="1"
+            className="input-field"
+            placeholder={t('browse.minHp')}
+            value={minHp}
+            onChange={(e) => setMinHp(e.target.value)}
+          />
+
+          <input
+            type="number"
+            min="1"
+            className="input-field"
+            placeholder={t('browse.maxRate')}
+            value={maxPrice}
+            onChange={(e) => setMaxPrice(e.target.value)}
+          />
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+            className="input-field"
+            aria-label="Sort listings"
+          >
+            <option value="newest">{t('browse.sortNewest')}</option>
+            <option value="price-low">{t('browse.sortLow')}</option>
+            <option value="price-high">{t('browse.sortHigh')}</option>
+            <option value="hp-high">{t('browse.sortHp')}</option>
+          </select>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color)' }}>
+          <div className="pill-tabs">
             {['all', 'General', 'Heavy', 'Light', 'Specialized'].map(cat => (
               <button
                 key={cat}
+                type="button"
                 onClick={() => setSelectedCategory(cat)}
-                style={{
-                  padding: '0.5rem 1rem', borderRadius: '100px', fontSize: '0.85rem',
-                  fontWeight: 500, cursor: 'pointer', transition: 'all 0.15s',
-                  border: selectedCategory === cat ? '1px solid #22c55e' : '1px solid #e5e7eb',
-                  background: selectedCategory === cat ? '#f0fdf4' : '#fff',
-                  color: selectedCategory === cat ? '#16a34a' : '#6b7280'
-                }}
+                className={`pill-tab ${selectedCategory === cat ? 'active' : ''}`}
               >
-                {cat === 'all' ? 'All' : cat}
+                {t(`categories.${cat}`) || cat}
               </button>
             ))}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span style={{ fontSize: '0.85rem', color: '#9ca3af' }}>Sort by:</span>
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value)}
-              style={{
-                padding: '0.5rem 0.75rem', borderRadius: '8px', fontSize: '0.85rem',
-                border: '1px solid #e5e7eb', background: '#fff', color: '#374151', cursor: 'pointer'
-              }}
-            >
-              <option value="newest">Newest</option>
-              <option value="price-low">Price: Low to High</option>
-              <option value="price-high">Price: High to Low</option>
-              <option value="hp-high">Highest Power (HP)</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Results Count */}
-        {!loading && (
-          <p style={{ color: '#6b7280', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
-            Found <strong style={{ color: '#222' }}>{filteredTractors.length}</strong> tractor{filteredTractors.length !== 1 ? 's' : ''}
-            {searchQuery && <> for "<strong>{searchQuery}</strong>"</>}
-          </p>
-        )}
-
-        {/* Error */}
-        {error && (
-          <div style={{
-            background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)',
-            color: '#ef4444', padding: '1rem', borderRadius: '8px', marginBottom: '1.5rem', textAlign: 'center'
-          }}>
-            {error}
-            <button onClick={fetchTractors} className="btn btn-primary" style={{ marginLeft: '1rem', padding: '0.4rem 1rem', fontSize: '0.85rem' }}>Retry</button>
-          </div>
-        )}
-
-        {/* Loading */}
-        {loading && (
-          <div style={{ textAlign: 'center', padding: '4rem 0' }}>
-            <Tractor size={48} color="#22c55e" style={{ margin: '0 auto' }} />
-            <p style={{ color: '#6b7280', marginTop: '1rem' }}>Loading available tractors...</p>
-          </div>
-        )}
-
-        {/* Empty */}
-        {!loading && filteredTractors.length === 0 && (
-          <div style={{
-            textAlign: 'center', padding: '4rem 2rem',
-            background: '#fff', borderRadius: '16px', border: '1px solid #e5e7eb'
-          }}>
-            <Tractor size={56} color="#d1d5db" style={{ margin: '0 auto 1rem' }} />
-            <h3 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '0.5rem' }}>
-              {searchQuery || selectedCategory !== 'all' ? 'No tractors match your search' : 'No tractors listed yet'}
-            </h3>
-            <p style={{ color: '#6b7280', marginBottom: '1.5rem' }}>
-              {searchQuery || selectedCategory !== 'all'
-                ? 'Try adjusting your filters or search query'
-                : 'Be the first tractor owner to list on AgriRent!'}
-            </p>
-            {(searchQuery || selectedCategory !== 'all') && (
-              <button onClick={() => { setSearchQuery(''); setSelectedCategory('all'); }}
-                className="btn btn-secondary" style={{ padding: '0.6rem 1.5rem' }}>
-                Clear Filters
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
+            {!loading && (
+              <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                {t('browse.showing')} <strong style={{ color: 'var(--text-color)' }}>{filteredTractors.length}</strong>{' '}
+                {filteredTractors.length === 1 ? t('browse.listing') : t('browse.listings')}
+              </span>
+            )}
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--primary-color)',
+                  fontSize: '0.84rem',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                {t('browse.resetFilters')}
               </button>
             )}
           </div>
-        )}
-
-        {/* Tractors Grid */}
-        {!loading && filteredTractors.length > 0 && (
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))',
-            gap: '1.5rem'
-          }}>
-            {filteredTractors.map(tractor => (
-              <div key={tractor.id} style={{
-                background: '#fff', borderRadius: '16px',
-                border: '1px solid #e5e7eb', overflow: 'hidden',
-                transition: 'all 0.2s', boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
-              }}
-                onMouseOver={(e) => e.currentTarget.style.boxShadow = '0 8px 24px rgba(0,0,0,0.08)'}
-                onMouseOut={(e) => e.currentTarget.style.boxShadow = '0 1px 3px rgba(0,0,0,0.04)'}
-              >
-                {/* Card Header */}
-                <div style={{
-                  background: 'linear-gradient(135deg, #f0fdf4, #ecfdf5)',
-                  padding: '1.25rem 1.5rem', borderBottom: '1px solid #e5e7eb',
-                  display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start'
-                }}>
-                  <div>
-                    <h3 style={{ fontSize: '1.15rem', fontWeight: 700, marginBottom: '0.25rem' }}>{tractor.name}</h3>
-                    <p style={{ fontSize: '0.85rem', color: '#6b7280' }}>by {tractor.ownerName}</p>
-                  </div>
-                  <span style={{
-                    fontSize: '0.75rem', fontWeight: 600,
-                    background: '#fff', color: '#16a34a',
-                    padding: '0.3rem 0.75rem', borderRadius: '100px', border: '1px solid #bbf7d0'
-                  }}>
-                    {tractor.category}
-                  </span>
-                </div>
-
-                {/* Specs */}
-                <div style={{ padding: '1.25rem 1.5rem', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <Zap size={16} color="#f59e0b" />
-                    <div>
-                      <p style={{ fontSize: '0.7rem', color: '#9ca3af', textTransform: 'uppercase', fontWeight: 600 }}>Power</p>
-                      <p style={{ fontSize: '0.95rem', fontWeight: 600 }}>{tractor.hp} HP</p>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <DollarSign size={16} color="#22c55e" />
-                    <div>
-                      <p style={{ fontSize: '0.7rem', color: '#9ca3af', textTransform: 'uppercase', fontWeight: 600 }}>Rate</p>
-                      <p style={{ fontSize: '0.95rem', fontWeight: 600 }}>₹{tractor.pricePerHour}/hr</p>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <MapPin size={16} color="#3b82f6" />
-                    <div>
-                      <p style={{ fontSize: '0.7rem', color: '#9ca3af', textTransform: 'uppercase', fontWeight: 600 }}>Location</p>
-                      <p style={{ fontSize: '0.95rem', fontWeight: 600 }}>{tractor.location}</p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Description */}
-                {tractor.description && (
-                  <div style={{ padding: '0 1.5rem 1rem' }}>
-                    <p style={{ fontSize: '0.9rem', color: '#6b7280', lineHeight: 1.5 }}>
-                      {tractor.description.length > 100 ? tractor.description.substring(0, 100) + '...' : tractor.description}
-                    </p>
-                  </div>
-                )}
-
-                {/* Footer */}
-                <div style={{
-                  padding: '1rem 1.5rem', borderTop: '1px solid #f0f0f0',
-                  display: 'flex', justifyContent: 'space-between', alignItems: 'center'
-                }}>
-                  <span style={{
-                    fontSize: '0.8rem', fontWeight: 500, color: '#16a34a',
-                    display: 'flex', alignItems: 'center', gap: '0.4rem'
-                  }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#22c55e' }} />
-                    Available
-                  </span>
-
-                  <button
-                    onClick={() => openBookingModal(tractor)}
-                    className="btn btn-primary"
-                    style={{
-                      padding: '0.5rem 1.25rem', fontSize: '0.85rem', borderRadius: '8px',
-                      opacity: tractor.ownerId === user?.uid ? 0.5 : 1,
-                      pointerEvents: tractor.ownerId === user?.uid ? 'none' : 'auto'
-                    }}
-                    disabled={tractor.ownerId === user?.uid}
-                  >
-                    {tractor.ownerId === user?.uid ? 'Your Tractor' : 'Book Now'}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+        </div>
       </div>
 
-      {/* ═══ Booking Modal ═══ */}
-      {showBookingModal && selectedTractor && (
-        <div style={{
-          position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          zIndex: 1000, padding: '1rem'
-        }}
-          onClick={() => setShowBookingModal(false)}
-        >
-          <div style={{
-            background: '#fff', borderRadius: '16px', maxWidth: '480px', width: '100%',
-            padding: '2rem', boxShadow: '0 20px 60px rgba(0,0,0,0.15)'
-          }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Modal Header */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-              <div>
-                <h2 style={{ fontSize: '1.25rem', fontWeight: 800 }}>Book Tractor</h2>
-                <p style={{ color: '#6b7280', fontSize: '0.9rem' }}>{selectedTractor.name}</p>
+      {error && (
+        <div className="alert-banner alert-error">
+          <div className="alert-banner-content">
+            <AlertCircle size={17} />
+            <span>{error}</span>
+          </div>
+          <button type="button" onClick={() => fetchTractors(true)} className="btn btn-secondary btn-sm">
+            {t('common.retry')}
+          </button>
+        </div>
+      )}
+
+      {loading && (
+        <div className="empty-box">
+          <p style={{ color: 'var(--text-muted)' }}>{t('common.loading')}</p>
+        </div>
+      )}
+
+      {!loading && !error && filteredTractors.length === 0 && (
+        <div className="empty-box">
+          <div className="empty-box-icon">
+            <Tractor size={24} />
+          </div>
+          <h3 style={{ fontSize: '1.15rem', fontWeight: 700, marginBottom: '0.35rem' }}>
+            {hasActiveFilters ? t('browse.noMatchTitle') : t('browse.noTractorsTitle')}
+          </h3>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.25rem' }}>
+            {hasActiveFilters ? t('browse.noMatchDesc') : t('browse.noTractorsDesc')}
+          </p>
+          {hasActiveFilters && (
+            <button type="button" onClick={clearAllFilters} className="btn btn-secondary">
+              {t('browse.clearFilters')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {!loading && filteredTractors.length > 0 && (
+        <div className="cards-grid">
+          {filteredTractors.map(tractor => {
+            const isMyTractor = Boolean(user?.uid && tractor.ownerId === user.uid);
+            return (
+              <div
+                key={tractor.id}
+                className="card card-interactive"
+                style={{
+                  padding: 0,
+                  overflow: 'hidden',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between'
+                }}
+              >
+                <div>
+                  <div
+                    style={{
+                      background: 'var(--primary-subtle)',
+                      padding: '1.15rem 1.35rem',
+                      borderBottom: '1px solid var(--border-color)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'flex-start',
+                      gap: '0.75rem'
+                    }}
+                  >
+                    <div>
+                      <h3 style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-color)' }}>
+                        {tractor.name}
+                      </h3>
+                      <p style={{ fontSize: '0.83rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                        {t('common.owner')}: <strong style={{ color: 'var(--text-secondary)' }}>{tractor.ownerName}</strong>
+                      </p>
+                    </div>
+                    <span className="badge badge-primary">{t(`categories.${tractor.category}`) || tractor.category}</span>
+                  </div>
+
+                  <div className="specs-grid" style={{ padding: '1.15rem 1.35rem' }}>
+                    <div>
+                      <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.2rem' }}>
+                        {t('common.power')}
+                      </p>
+                      <p style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--text-color)', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+                        <Zap size={14} color="var(--primary-color)" /> {tractor.hp} {t('common.hp')}
+                      </p>
+                    </div>
+
+                    <div>
+                      <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.2rem' }}>
+                        {t('common.rate')}
+                      </p>
+                      <p style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--primary-color)', display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
+                        <IndianRupee size={14} /> {tractor.pricePerHour}{t('common.perHour')}
+                      </p>
+                    </div>
+
+                    <div>
+                      <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600, marginBottom: '0.2rem' }}>
+                        {t('common.location')}
+                      </p>
+                      <p style={{ fontSize: '0.86rem', fontWeight: 600, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+                        <MapPin size={14} color="var(--text-muted)" /> {tractor.location}
+                      </p>
+                    </div>
+                  </div>
+
+                  {tractor.description && (
+                    <div style={{ padding: '0 1.35rem 1rem' }}>
+                      <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)', lineHeight: 1.55 }}>
+                        {tractor.description.length > 110 ? tractor.description.substring(0, 110) + '...' : tractor.description}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    padding: '0.95rem 1.35rem',
+                    borderTop: '1px solid var(--border-color)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center'
+                  }}
+                >
+                  <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--primary-color)', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                    <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--primary-color)' }} />
+                    {t('status.available')}
+                  </span>
+
+                  {!user ? (
+                    <button type="button" onClick={() => openBookingModal(tractor)} className="btn btn-primary btn-sm">
+                      {t('browse.signInToBook')}
+                    </button>
+                  ) : isMyTractor ? (
+                    <Link to="/my-tractors" className="btn btn-secondary btn-sm">
+                      {t('browse.manageListing')}
+                    </Link>
+                  ) : isOwner ? (
+                    <span className="badge badge-neutral">{t('browse.farmerOnly')}</span>
+                  ) : (
+                    <button type="button" onClick={() => openBookingModal(tractor)} className="btn btn-primary btn-sm">
+                      {t('browse.bookTractor')}
+                    </button>
+                  )}
+                </div>
               </div>
-              <button onClick={() => setShowBookingModal(false)} style={{
-                background: '#f3f4f6', border: 'none', borderRadius: '50%',
-                width: 36, height: 36, cursor: 'pointer', display: 'flex',
-                alignItems: 'center', justifyContent: 'center'
-              }}>
-                <X size={18} />
+            );
+          })}
+        </div>
+      )}
+
+      {/* Booking Modal */}
+      {showBookingModal && selectedTractor && (
+        <div className="modal-overlay" onClick={() => !bookingLoading && setShowBookingModal(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <h2 style={{ fontSize: '1.15rem', fontWeight: 700 }}>{t('browse.modalTitle')}</h2>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.86rem', marginTop: '0.15rem' }}>
+                  {selectedTractor.name} • {t('common.owner')}: {selectedTractor.ownerName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBookingModal(false)}
+                disabled={bookingLoading}
+                className="icon-close-btn"
+                aria-label="Close booking dialog"
+              >
+                <X size={17} />
               </button>
             </div>
 
-            {/* Success */}
-            {bookingSuccess && (
-              <div style={{
-                background: '#f0fdf4', border: '1px solid #bbf7d0', color: '#16a34a',
-                padding: '1rem', borderRadius: '8px', textAlign: 'center',
-                fontSize: '1rem', fontWeight: 600
-              }}>
-                ✓ {bookingSuccess}
+            {bookingSuccess ? (
+              <div style={{ textAlign: 'center', padding: '0.75rem 0' }}>
+                <div
+                  style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: '50%',
+                    background: 'var(--primary-subtle)',
+                    color: 'var(--primary-color)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    margin: '0 auto 1rem'
+                  }}
+                >
+                  <CheckCircle size={28} />
+                </div>
+                <h3 style={{ fontSize: '1.12rem', fontWeight: 700, marginBottom: '0.4rem' }}>
+                  {t('browse.bookingSentTitle')}
+                </h3>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.4rem' }}>
+                  {bookingSuccess}
+                </p>
+                <div style={{ display: 'flex', gap: '0.65rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBookingModal(false);
+                      navigate('/my-bookings');
+                    }}
+                    className="btn btn-primary"
+                  >
+                    {t('browse.viewMyBookings')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBookingModal(false);
+                      setBookingSuccess('');
+                    }}
+                    className="btn btn-secondary"
+                  >
+                    {t('browse.continueBrowsing')}
+                  </button>
+                </div>
               </div>
-            )}
-
-            {!bookingSuccess && (
+            ) : (
               <>
-                {/* Tractor Summary */}
-                <div style={{
-                  background: '#f8fafc', borderRadius: '10px', padding: '1rem',
-                  marginBottom: '1.25rem', display: 'flex', justifyContent: 'space-between'
-                }}>
+                <div
+                  style={{
+                    background: 'var(--bg-color)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: 'var(--radius)',
+                    padding: '0.9rem 1rem',
+                    marginBottom: '1.1rem',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    gap: '0.75rem',
+                    flexWrap: 'wrap'
+                  }}
+                >
                   <div>
-                    <p style={{ fontSize: '0.8rem', color: '#9ca3af' }}>Rate</p>
-                    <p style={{ fontWeight: 700, color: '#22c55e' }}>₹{selectedTractor.pricePerHour}/hr</p>
+                    <p style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 600 }}>{t('common.rate')}</p>
+                    <p style={{ fontWeight: 700, color: 'var(--primary-color)' }}>₹{selectedTractor.pricePerHour}{t('common.perHour')}</p>
                   </div>
                   <div>
-                    <p style={{ fontSize: '0.8rem', color: '#9ca3af' }}>Power</p>
-                    <p style={{ fontWeight: 700 }}>{selectedTractor.hp} HP</p>
+                    <p style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 600 }}>{t('common.power')}</p>
+                    <p style={{ fontWeight: 700 }}>{selectedTractor.hp} {t('common.hp')}</p>
                   </div>
                   <div>
-                    <p style={{ fontSize: '0.8rem', color: '#9ca3af' }}>Location</p>
+                    <p style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 600 }}>{t('common.location')}</p>
                     <p style={{ fontWeight: 700 }}>{selectedTractor.location}</p>
                   </div>
                 </div>
 
-                {/* Date */}
-                <div className="form-group" style={{ marginBottom: '1rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.9rem', fontWeight: 600, marginBottom: '0.4rem' }}>
-                    <Calendar size={15} /> Booking Date
-                  </label>
-                  <p style={{ fontSize: '0.8rem', color: '#9ca3af', marginBottom: '0.3rem' }}>
-                    We automatically block dates that already have a confirmed or pending booking.
-                  </p>
-                  <input
-                    type="date"
-                    value={booking.date}
-                    onChange={(e) => setBooking({ ...booking, date: e.target.value })}
-                    className="input-field"
-                    min={new Date().toISOString().split('T')[0]}
-                  />
-                  {availabilityError && (
-                    <p style={{ color: '#dc2626', fontSize: '0.8rem', marginTop: '0.4rem' }}>
-                      {availabilityError}
-                    </p>
-                  )}
+                {upcomingBookedDates.length > 0 && (
+                  <div className="alert-banner alert-warning" style={{ marginBottom: '1rem', padding: '0.65rem 0.9rem' }}>
+                    <div className="alert-banner-content">
+                      <Calendar size={15} />
+                      <span>
+                        <strong>{t('browse.reservedDates')}</strong> {upcomingBookedDates.join(', ')}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="form-grid-2">
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="book-date">
+                      <Calendar size={14} /> {t('browse.bookingDate')}
+                    </label>
+                    <input
+                      id="book-date"
+                      type="date"
+                      value={booking.date}
+                      onChange={(e) => handleDateChange(e.target.value)}
+                      className="input-field"
+                      min={todayStr}
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="book-hours">
+                      <Clock size={14} /> {t('browse.durationHours')}
+                    </label>
+                    <input
+                      id="book-hours"
+                      type="number"
+                      value={booking.duration}
+                      onChange={(e) => {
+                        setBooking({ ...booking, duration: e.target.value });
+                        setAvailabilityError('');
+                      }}
+                      placeholder="4"
+                      className="input-field"
+                      min="1"
+                      max="24"
+                    />
+                  </div>
                 </div>
 
-                {/* Duration */}
-                <div className="form-group" style={{ marginBottom: '1rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.9rem', fontWeight: 600, marginBottom: '0.4rem' }}>
-                    <Clock size={15} /> Duration (Hours)
-                  </label>
-                  <input
-                    type="number"
-                    value={booking.duration}
-                    onChange={(e) => setBooking({ ...booking, duration: e.target.value })}
-                    placeholder="e.g., 6"
-                    className="input-field"
-                    min="1"
-                    max="24"
-                  />
-                </div>
-
-                {/* Notes */}
-                <div className="form-group" style={{ marginBottom: '1.25rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.9rem', fontWeight: 600, marginBottom: '0.4rem' }}>
-                    <FileText size={15} /> Notes (Optional)
+                <div className="form-group">
+                  <label className="form-label" htmlFor="book-notes">
+                    <FileText size={14} /> {t('browse.workNotes')}
                   </label>
                   <textarea
+                    id="book-notes"
                     value={booking.notes}
                     onChange={(e) => setBooking({ ...booking, notes: e.target.value })}
-                    placeholder="Any specific requirements..."
+                    placeholder={t('browse.notesPlaceholder')}
                     className="input-field"
                     rows="2"
                     style={{ resize: 'vertical' }}
                   />
                 </div>
 
-                {/* Total */}
-                {booking.duration > 0 && (
-                  <div style={{
-                    background: '#f0fdf4', border: '1px solid #bbf7d0',
-                    borderRadius: '10px', padding: '1rem', marginBottom: '1.25rem',
-                    display: 'flex', justifyContent: 'space-between', alignItems: 'center'
-                  }}>
-                    <span style={{ fontWeight: 600 }}>Estimated Total</span>
-                    <span style={{ fontSize: '1.25rem', fontWeight: 800, color: '#16a34a' }}>
+                {availabilityError && (
+                  <div className="alert-banner alert-error" style={{ padding: '0.65rem 0.9rem' }}>
+                    <div className="alert-banner-content">
+                      <AlertCircle size={15} />
+                      <span>{availabilityError}</span>
+                    </div>
+                  </div>
+                )}
+
+                {Number(booking.duration) > 0 && (
+                  <div
+                    style={{
+                      background: 'var(--primary-subtle)',
+                      border: '1px solid var(--primary-border)',
+                      borderRadius: 'var(--radius)',
+                      padding: '0.9rem 1rem',
+                      marginBottom: '1.15rem',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '0.75rem'
+                    }}
+                  >
+                    <span style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+                      {t('browse.estimatedTotal')} ({booking.duration} × ₹{selectedTractor.pricePerHour})
+                    </span>
+                    <span style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--primary-color)' }}>
                       ₹{(Number(booking.duration) * Number(selectedTractor.pricePerHour)).toLocaleString()}
                     </span>
                   </div>
                 )}
 
-                {/* Submit */}
                 <button
+                  type="button"
                   onClick={handleBookingSubmit}
                   className="btn btn-primary"
-                  style={{ width: '100%', padding: '0.85rem', fontSize: '1rem' }}
+                  style={{ width: '100%', padding: '0.75rem' }}
                   disabled={bookingLoading}
                 >
-                  {bookingLoading ? 'Sending Request...' : '📩 Send Booking Request'}
+                  <Send size={15} /> {bookingLoading ? t('browse.sending') : t('browse.sendRequest')}
                 </button>
-                <p style={{ textAlign: 'center', color: '#9ca3af', fontSize: '0.8rem', marginTop: '0.75rem' }}>
-                  The owner will review and approve/reject your request
-                </p>
               </>
             )}
           </div>
