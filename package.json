@@ -1,0 +1,14 @@
+{
+  "name": "tractor-booking-system",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Monorepo wrapper so Render can build and start the backend from the repo root",
+  "scripts": {
+    "install:backend": "npm --prefix backend install",
+    "build": "npm --prefix backend install",
+    "start": "npm --prefix backend start"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
